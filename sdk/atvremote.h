@@ -42,12 +42,29 @@ enum { ATVPAD_UP = 1, ATVPAD_DOWN, ATVPAD_LEFT, ATVPAD_RIGHT, ATVPAD_A, ATVPAD_B
        ATVPAD_L1, ATVPAD_R1, ATVPAD_L2, ATVPAD_R2, ATVPAD_SELECT, ATVPAD_START, ATVPAD_L3, ATVPAD_R3,
        ATVPAD_HOME, ATVPAD_RS_UP, ATVPAD_RS_DOWN, ATVPAD_RS_LEFT, ATVPAD_RS_RIGHT, ATVPAD_COUNT };
 
+// Axis events retain the raw third word. It holds a signed 16-bit value biased by 32768.
+enum { ATVPAD_AXIS_LX = 0x100, ATVPAD_AXIS_LY, ATVPAD_AXIS_RX, ATVPAD_AXIS_RY,
+       ATVPAD_AXIS_L2, ATVPAD_AXIS_R2, ATVPAD_AXIS_END };
+
+// Translate a controller button to the Apple remote's raw HID event. The third word is preserved.
+static inline int atvpad_remote_event(unsigned button, uint32_t event[3]) {
+    static const uint16_t usages[ATVPAD_COUNT] = {
+        [ATVPAD_UP] = 0x8c, [ATVPAD_DOWN] = 0x8d, [ATVPAD_LEFT] = 0x8b, [ATVPAD_RIGHT] = 0x8a,
+        [ATVPAD_A] = 0x89, [ATVPAD_B] = 0x86, [ATVPAD_HOME] = 0x86, [ATVPAD_START] = 0xcd
+    };
+    if (button >= ATVPAD_COUNT || !usages[button]) return 0;
+    event[0] = button == ATVPAD_START ? 0x0c : 0x01;
+    event[1] = usages[button];
+    return 1;
+}
+
 // Player index (0-3) for a gamepad packet's page, or -1 if the packet isn't from a gamepad.
 static inline int atvpad_player(uint32_t page) {
     return (page >= ATVPAD_PAGE && page < ATVPAD_PAGE + ATVPAD_MAX_PLAYERS) ? (int)(page - ATVPAD_PAGE) : -1;
 }
 
 #define ATVREMOTE_HANDLES_HOME 1  // atvremote_open_flags: deliver PS taps to the app instead of closing it
+#define ATVREMOTE_WANTS_AXES 4    // supports separate analog stick/trigger usages
 
 // Opens the non-blocking listener and claims remote input. Returns fd or -1.
 static int atvremote_open_flags(int flags) {
@@ -69,8 +86,9 @@ static pid_t atvremote_active_app(int *flags) {
     int pid = 0, fl = 0;
     char name[64];
     if (f) { if (fscanf(f, "%d %63s %d", &pid, name, &fl) < 1) pid = 0; fclose(f); }
+    if (pid <= 0 || kill(pid, 0)) { if (flags) *flags = 0; return 0; }
     if (flags) *flags = fl;
-    return (pid > 0 && kill(pid, 0) == 0) ? pid : 0;
+    return pid;
 }
 static pid_t atvremote_active_pid(void) { return atvremote_active_app(NULL); }
 

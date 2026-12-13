@@ -2,85 +2,837 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Apple TV Remote</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="ATV Gamepad">
+<link rel="manifest" href="/remote/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/remote/icon-192.png">
+<title>Apple TV Remote · ATV2 Retro</title>
 <style>
-  :root { --bg: #111418; --card: #1c2027; --line: #2c323c; --text: #f2f4f7; --dim: #9aa3b2; --accent: #3b82f6; --bad: #ff5f57; }
+  /* One shared skin for the portrait Remote and the landscape Gamepad. */
+  :root {
+    color-scheme: dark;
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    color: #f2f4f7;
+    background: #111418;
+    --metal: linear-gradient(155deg, #eceeef, #d5d7d9 49%, #b8bbc0);
+    --metal-edge: #d7dade;
+    --key: linear-gradient(155deg, #292a2c, #151618 76%);
+    --key-edge: #1d1e20;
+    --key-light: #f7f8fa;
+    --key-shadow: inset 0 1px 1px #ffffff22, 0 1px 2px #24272b62;
+    --focus: #76baf2;
+    --muted: #a9b2be;
+    --led-off: #7e858e;
+    --led-on: #7cddff;
+    --frame-top: max(10px, env(safe-area-inset-top));
+    --frame-bottom: max(10px, env(safe-area-inset-bottom));
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
-  h1 { font-size: 26px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: baseline; }
-  h1 a { font-size: 15px; font-weight: 400; color: var(--dim); }
-  #screen { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--line); border-radius: 10px; object-fit: contain; cursor: pointer; }
-  #status { color: var(--dim); font-size: 14px; min-height: 1.45em; margin: 6px 0 16px; }
-  #status.bad { color: var(--bad); }
-  .pad { display: grid; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(3, 76px); gap: 8px; justify-content: center; }
-  button { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px; font: inherit; font-weight: 600; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; }
-  button:active { background: var(--accent); border-color: var(--accent); }
-  button:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
-  .pad .select { border-radius: 50%; }
-  .row { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
-  .row button { padding: 14px 18px; min-width: 96px; }
-  .row .close { color: var(--bad); }
-  p { color: var(--dim); font-size: 14px; text-align: center; margin-top: 20px; }
+  body {
+    min-height: 100dvh; margin: 0;
+    touch-action: pan-y;
+    padding: var(--frame-top) max(12px, env(safe-area-inset-right)) var(--frame-bottom) max(12px, env(safe-area-inset-left));
+  }
+  [hidden] { display: none !important; }
+  .symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+  main { margin: auto; }
+  .toolbar { display: flex; align-items: center; gap: .75rem; min-height: 34px; margin-bottom: 5px; }
+  h1 { margin: 0; font-size: clamp(1.06rem, 3vw, 1.55rem); letter-spacing: -.025em; }
+  a { color: #c4cfdd; font-size: .83rem; text-underline-offset: .22em; }
+  button, select { font: inherit; }
+  button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+  .aluminium {
+    background: var(--metal); border: 1px solid var(--metal-edge); color: #202327;
+    box-shadow: inset 0 1px 1px #ffffffa6, inset 0 -1px 1px #777e8859, 0 4px 12px #080a0c55;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  .key {
+    display: grid; place-items: center; padding: 0; font-weight: 650; line-height: 1;
+    border: 1px solid var(--key-edge); color: var(--key-light);
+    background: var(--key); box-shadow: var(--key-shadow);
+  }
+  .key:active, .key.active {
+    background: #111214; box-shadow: inset 0 0 0 2px #cdd9e551, inset 0 2px 3px #000a;
+  }
+  .key:disabled { opacity: .46; cursor: default; }
+  .round { aspect-ratio: 1; border-radius: 50%; }
+  .capsule { border-radius: 999px; }
+  .symbol { display: block; width: 44%; min-width: 13px; max-width: 23px; height: auto; }
+  .led {
+    flex: none; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--led-off); box-shadow: inset 0 1px 2px #181d2480;
+  }
+  .led[data-connected="true"] { background: #9af0cd; box-shadow: 0 0 8px #67d8ac9c; }
+
+  .direction-ring {
+    position: relative; aspect-ratio: 1; isolation: isolate; border-radius: 50%;
+    background: var(--key); box-shadow: inset 0 1px 1px #ffffff27, 0 0 0 1px var(--key-edge), 0 2px 3px #1114;
+  }
+  .direction-ring::before {
+    content: ""; position: absolute; z-index: 1; inset: 30%; border-radius: 50%; pointer-events: none;
+    background: var(--metal); box-shadow: inset 0 1px 3px #4c51575c, 0 0 0 1px #0007;
+  }
+  .ring-direction {
+    position: absolute; inset: 0; width: 100%; padding: 0; border: 0; border-radius: inherit;
+    background: transparent; clip-path: polygon(0 0, 100% 0, 50% 50%);
+    transform: rotate(var(--angle, 0deg));
+  }
+  .ring-direction[data-side="right"] { --angle: 90deg; }
+  .ring-direction[data-side="down"] { --angle: 180deg; }
+  .ring-direction[data-side="left"] { --angle: 270deg; }
+  .ring-direction::after {
+    content: ""; position: absolute; top: 13%; left: 50%; width: 5%; aspect-ratio: 1;
+    border-radius: 50%; background: var(--key-light); transform: translateX(-50%);
+  }
+  .ring-direction:active, .ring-direction.active, .ring-direction:focus-visible { background: #51555a; }
+  .ring-direction:is(:active, .active)::after { background: #b9e6ff; }
+
+  #remoteView { max-width: 680px; margin: 0 auto; padding: 6px 2px 12px; }
+  #remoteView .toolbar { justify-content: space-between; margin-bottom: 10px; }
+  #screen {
+    display: block; width: 100%; aspect-ratio: 16 / 9; background: #000;
+    border: 1px solid #454c56; border-radius: 10px; object-fit: contain; cursor: pointer;
+  }
+  #screenStatus {
+    display: flex; align-items: center; gap: 7px; min-height: 1.45em; margin: 6px 0 12px;
+    color: var(--muted); font-size: .79rem;
+  }
+  #screenStatus::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--led-off);
+  }
+  #screenStatus.ready::before { background: #8ad2b5; }
+  #screenStatus.bad { color: #ff9a94; }
+  #screenStatus.bad::before { background: #ff7e75; }
+  .remote-body {
+    position: relative; display: grid; justify-items: center; gap: 14px;
+    width: min(216px, 100%); margin: 0 auto; padding: 16px 22px 18px; border-radius: 23px;
+  }
+  .remote-body button { touch-action: manipulation; }
+  .toolbar-actions { display: flex; align-items: center; gap: .75rem; }
+  .keys-help { padding: 4px 0; border: 0; background: transparent; color: #c4cfdd; font-size: .79rem; }
+  .remote-body .direction-ring { width: min(100%, 149px); }
+  .ring-ok {
+    position: absolute; inset: 28%; z-index: 2;
+    color: #2b2e33; border-color: #c8cbd0; font-size: .85rem;
+    background: linear-gradient(155deg, #fcfcfd, #dce0e4);
+  }
+  .ring-ok:active { background: #b9d1e5; }
+  .remote-actions { display: flex; justify-content: center; gap: 21px; }
+  .remote-actions .round { width: 52px; font-size: .71rem; }
+  #closeApp { width: min(100%, 134px); min-height: 36px; color: #ffaaa7; font-size: .82rem; }
+  .rotate-hint { margin: 12px 0 0; color: var(--muted); font-size: .79rem; text-align: center; }
+  #portraitPlayers { display: flex; align-items: center; justify-content: center; min-height: 27px; }
+  #portraitPlayers .players { position: static; transform: none; }
+  #remoteView:focus, #surface:focus { outline: none; }
+  #portraitSession .session { margin: 4px 0 0; text-align: center; }
+  #landscapeSession { min-width: 0; margin-left: auto; }
+
+  #gamepadView {
+    --panel-width: min(100%, 1050px, calc((100dvh - var(--frame-top) - var(--frame-bottom) - 44px) * 2.5));
+    width: var(--panel-width); margin: 0 auto;
+  }
+  #gamepadView .toolbar { gap: clamp(6px, 2vw, 14px); }
+  #physicalDetails {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 30px;
+    padding: 0 2px; border: 0; background: transparent; color: #c4cfdd; font-size: .79rem;
+  }
+  .session {
+    min-width: 0; margin-left: auto; color: var(--muted);
+    font-size: .69rem; font-variant-numeric: tabular-nums; text-align: right;
+  }
+  #message { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #message[data-ready="true"] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  #rtt { white-space: nowrap; }
+  #surface {
+    position: relative; container-type: inline-size; aspect-ratio: 2.5;
+    border-radius: clamp(13px, 2.4vw, 27px); touch-action: none;
+  }
+  #surface button, .stick { touch-action: none; }
+  .control { position: absolute; left: var(--x); top: var(--y); transform: translate(-50%, -50%); }
+  .shoulders { display: flex; gap: 1.45cqw; --y: 12%; }
+  .shoulders-left { --x: 15.4%; }
+  .shoulders-right { --x: 84.6%; }
+  .shoulders button {
+    width: clamp(38px, 8.1cqw, 88px); height: clamp(27px, 4.65cqw, 49px);
+    font-size: clamp(.72rem, 1.9cqw, 1.14rem);
+  }
+  .gamepad-ring { --x: 15.4%; --y: 46%; width: 19.6%; }
+  .faces {
+    --x: 84.6%; --y: 46%; display: grid; width: 20.25%; aspect-ratio: 1;
+    grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr);
+    gap: .22cqw;
+  }
+  .faces button { min-width: 0; font-size: clamp(1rem, 3cqw, 1.9rem); }
+  .faces [data-bit="8"] { grid-area: 1 / 2; color: #41d5c2; }
+  .faces [data-bit="6"] { grid-area: 2 / 3; color: #e84e55; }
+  .faces [data-bit="5"] { grid-area: 3 / 2; color: #78b7ef; }
+  .faces [data-bit="7"] { grid-area: 2 / 1; color: #e88acb; }
+  .players, .utility { display: flex; justify-content: center; align-items: center; --x: 50%; }
+  .players { --y: 12%; gap: clamp(6px, 1.35cqw, 14px); }
+  .playerSlot {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-width: clamp(45px, 7cqw, 75px); height: clamp(26px, 4.2cqw, 40px);
+    padding: 0 8px; border: 1px solid #aeb3ba;
+    background: linear-gradient(155deg, #f8f9fa, #c6c9ce); color: #272a2e;
+    box-shadow: inset 0 1px 1px #fff, 0 1px 2px #363d4866;
+    font-size: clamp(.75rem, 1.6cqw, 1.06rem); font-weight: 700;
+  }
+  .playerSlot:active { background: #b6bec7; }
+  .playerSlot .led { border-radius: 1px; }
+  .playerSlot[aria-pressed="true"] .led {
+    background: var(--led-on); box-shadow: 0 0 3px #42c7ff, 0 0 8px #089ef5;
+  }
+  .playerSlot[data-busy="true"] { color: #555b64; background: #d0d2d5; border-style: dashed; }
+  .playerSlot[data-busy="true"] .led { background: #ad7b4f; }
+  .utility { --y: 43%; gap: 1.7cqw; }
+  .utility .round {
+    width: clamp(35px, 7.05cqw, 75px); font-size: clamp(.48rem, 1.45cqw, .90rem);
+    letter-spacing: .015em;
+  }
+  .stick {
+    --y: 77%; width: 13.5%; aspect-ratio: 1; border: 1px solid #252729; border-radius: 50%;
+    background: #191a1c; box-shadow: inset 0 2px 5px #000c, 0 0 0 1px #ffffff5e;
+  }
+  .stick[data-stick="0"] { --x: 30.5%; }
+  .stick[data-stick="2"] { --x: 69.5%; }
+  .stick i {
+    position: absolute; inset: 21%; border-radius: 50%; pointer-events: none;
+    background: linear-gradient(145deg, #47484a, #2e2f31 66%, #212224);
+    box-shadow: inset 0 1px 2px #ffffff20, 0 2px 5px #000a;
+  }
+  .stick-click {
+    --y: 77%; width: clamp(30px, 5.7cqw, 58px); font-size: clamp(.64rem, 1.65cqw, .97rem);
+  }
+  .stick-click[data-bit="15"] { --x: 45.1%; }
+  .stick-click[data-bit="16"] { --x: 54.9%; }
+
+  dialog {
+    width: min(91vw, 420px); max-height: 84dvh; overflow: auto; padding: 16px;
+    border: 1px solid #454c56; border-radius: 13px; color: #e2e8ef;
+    background: #20252c; box-shadow: 0 10px 36px #080a0cd0; font-size: .88rem;
+  }
+  dialog::backdrop { background: #0c0e1296; }
+  dialog header { display: flex; justify-content: space-between; align-items: center; }
+  dialog h2 { margin: 0; font-size: 1.05rem; }
+  dialog p { margin: .4rem 0; overflow-wrap: anywhere; }
+  dialog label { color: var(--muted); font-size: .82rem; }
+  dialog button, dialog select {
+    min-height: 34px; padding: 4px 11px; border: 1px solid #565e6a;
+    border-radius: 8px; background: #2d343d; color: inherit;
+  }
+  #playerDialog { width: min(88vw, 300px); }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  #confirmPlayer { background: #2f5679; border-color: #639cc7; }
+  .shortcuts { display: grid; grid-template-columns: auto 1fr; gap: 5px 12px; }
+  .shortcuts dd { margin: 0; color: var(--muted); }
+  #installHelp { max-width: 680px; margin: .75rem auto 0; color: var(--muted); font-size: .79rem; }
+  #installHelp summary { cursor: pointer; }
+  #installHelp p { max-width: 52ch; }
+  @media (display-mode: standalone) { #installHelp { display: none; } }
+  @media (orientation: landscape) {
+    body { --frame-top: max(4px, env(safe-area-inset-top)); --frame-bottom: max(4px, env(safe-area-inset-bottom)); overscroll-behavior: none; }
+    body.playing { overflow: hidden; }
+    #installHelp { width: var(--panel-width, min(100%, 680px)); margin-top: 4px; }
+    body.playing #installHelp { display: none; }
+  }
+  @media (orientation: landscape) and (max-height: 335px) {
+    #gamepadView .toolbar { min-height: 28px; margin-bottom: 3px; }
+    #installHelp { display: none; }
+  }
 </style>
 </head>
 <body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="playPauseSymbol" viewBox="0 0 36 22"><path fill="currentColor" d="M1 1l17 10L1 21zM23 1h5v20h-5zM31 1h5v20h-5z"/></symbol>
+</svg>
 <main>
-  <h1>Remote <a href="/">Add games</a></h1>
-  <img id="screen" alt="What's on the TV (tap to refresh)">
-  <div id="status" aria-live="polite"></div>
-
-  <div class="pad">
-    <span></span><button data-b="up" aria-label="Up">▲</button><span></span>
-    <button data-b="left" aria-label="Left">◀</button><button data-b="select" class="select">OK</button><button data-b="right" aria-label="Right">▶</button>
-    <span></span><button data-b="down" aria-label="Down">▼</button><span></span>
-  </div>
-  <div class="row">
-    <button data-b="menu">Menu</button>
-    <button data-b="play">Play/Pause</button>
-    <button id="close" class="close">Close app</button>
-  </div>
-  <p>Keyboard: arrows, Enter = OK, Esc/Backspace = Menu, Space = Play/Pause. Tap the picture to refresh it.</p>
+  <section id="remoteView" tabindex="-1" hidden>
+    <header class="toolbar"><h1>Remote</h1><div class="toolbar-actions"><button class="keys-help" type="button" aria-haspopup="dialog" aria-controls="keysDialog">Keys</button><a href="/">Add games</a></div></header>
+    <img id="screen" alt="What's on the TV (tap to refresh)">
+    <div id="screenStatus" aria-live="polite"></div>
+    <div class="aluminium remote-body" aria-label="Apple TV remote">
+      <div id="portraitPlayers"></div>
+      <div class="direction-ring" aria-label="Directional controls">
+        <button class="ring-direction" data-side="up" data-command="up" aria-label="Up"></button>
+        <button class="ring-direction" data-side="right" data-command="right" aria-label="Right"></button>
+        <button class="ring-direction" data-side="down" data-command="down" aria-label="Down"></button>
+        <button class="ring-direction" data-side="left" data-command="left" aria-label="Left"></button>
+        <button class="key round ring-ok" data-command="select">OK</button>
+      </div>
+      <div class="remote-actions">
+        <button class="key round" data-command="menu" aria-label="Menu">MENU</button>
+        <button class="key round" data-command="play" aria-label="Play/Pause"><svg class="symbol" aria-hidden="true"><use href="#playPauseSymbol"/></svg></button>
+      </div>
+      <button id="closeApp" class="key capsule">Close app</button>
+    </div>
+    <div id="portraitSession"></div>
+    <p class="rotate-hint">Rotate to landscape to use the Gamepad.</p>
+  </section>
+  <section id="gamepadView" hidden>
+    <header class="toolbar">
+      <h1>Gamepad</h1><a href="/">Add games</a>
+      <div id="landscapeSession"><div id="session" class="session"><span id="message" role="status"></span><span id="rtt"></span></div></div>
+      <button id="physicalDetails" type="button" aria-haspopup="dialog" aria-controls="diagnostics" aria-label="Physical controller disconnected. Details.">
+        <span class="led" id="physicalLed" aria-hidden="true"></span>Physical
+      </button>
+      <button class="keys-help" type="button" aria-haspopup="dialog" aria-controls="keysDialog">Keys</button>
+    </header>
+    <div id="surface" class="aluminium" tabindex="-1" aria-label="Touch controls">
+      <div class="control shoulders shoulders-left">
+        <button class="key capsule" data-bit="11">L2</button><button class="key capsule" data-bit="9">L1</button>
+      </div>
+      <div id="playerControls" class="control players" aria-label="Player">
+        <button type="button" class="capsule playerSlot" data-player="1" aria-pressed="false" aria-label="Player 1" aria-haspopup="dialog" aria-controls="playerDialog"><span class="led" aria-hidden="true"></span>P1</button>
+        <button type="button" class="capsule playerSlot" data-player="2" aria-pressed="false" aria-label="Player 2" aria-haspopup="dialog" aria-controls="playerDialog"><span class="led" aria-hidden="true"></span>P2</button>
+      </div>
+      <div class="control shoulders shoulders-right">
+        <button class="key capsule" data-bit="10">R1</button><button class="key capsule" data-bit="12">R2</button>
+      </div>
+      <div class="control direction-ring gamepad-ring" aria-label="Directional controls">
+        <button class="ring-direction" data-side="up" data-bit="1" aria-label="Up"></button>
+        <button class="ring-direction" data-side="right" data-bit="4" aria-label="Right"></button>
+        <button class="ring-direction" data-side="down" data-bit="2" aria-label="Down"></button>
+        <button class="ring-direction" data-side="left" data-bit="3" aria-label="Left"></button>
+      </div>
+      <div class="control utility">
+        <button class="key round" data-bit="13" aria-label="Select">SELECT</button>
+        <button class="key round" data-bit="17" aria-label="Menu / Home">MENU</button>
+        <button class="key round" data-bit="14" aria-label="Play/Pause / Start"><svg class="symbol" aria-hidden="true"><use href="#playPauseSymbol"/></svg></button>
+      </div>
+      <div class="control faces" data-slide-buttons aria-label="Face buttons">
+        <button class="key round" data-bit="8">Y</button>
+        <button class="key round" data-bit="6">B</button>
+        <button class="key round" data-bit="5">A</button>
+        <button class="key round" data-bit="7">X</button>
+      </div>
+      <div class="control stick" data-stick="0" aria-label="Left stick"><i></i></div>
+      <button class="control key round stick-click" data-bit="15">L3</button>
+      <button class="control key round stick-click" data-bit="16">R3</button>
+      <div class="control stick" data-stick="2" aria-label="Right stick"><i></i></div>
+    </div>
+    <dialog id="diagnostics" aria-labelledby="physicalHeading">
+      <header><h2 id="physicalHeading">Physical controller</h2><button id="closePhysical" type="button" aria-label="Close">×</button></header>
+      <p id="capability"></p>
+      <label id="padChoice" hidden>Controller <select id="padDevice"></select></label>
+      <p id="physical">Connect your controller and press any button.</p>
+      <p id="physicalState"></p>
+      <label id="hapticsSetting" hidden><input type="checkbox" id="haptics"> Haptic feedback</label>
+    </dialog>
+  </section>
+  <dialog id="playerDialog" aria-labelledby="playerHeading">
+    <h2 id="playerHeading"></h2>
+    <div class="dialog-actions">
+      <button id="cancelPlayer" type="button" autofocus>Cancel</button>
+      <button id="confirmPlayer" type="button"></button>
+    </div>
+  </dialog>
+  <dialog id="keysDialog" aria-labelledby="keysHeading">
+    <header><h2 id="keysHeading">Keyboard shortcuts</h2><button type="button" id="closeKeys" aria-label="Close">×</button></header>
+    <dl id="remoteKeysHelp" class="shortcuts">
+      <dt>Arrow keys</dt><dd>Move</dd><dt>Enter</dt><dd>OK</dd>
+      <dt>Esc / Backspace</dt><dd>Menu</dd><dt>Space</dt><dd>Play/Pause</dd>
+    </dl>
+    <div id="gamepadKeysHelp">
+      <p>For gameplay in either orientation, connect as Player 1 or Player 2 first.</p>
+      <dl class="shortcuts">
+        <dt>Arrow keys</dt><dd>Directional pad</dd><dt>Z / X / A / S</dt><dd>A / B / X / Y</dd>
+        <dt>Q / W</dt><dd>L1 / R1</dd><dt>1 / 2</dt><dd>L2 / R2</dd>
+        <dt>Shift / Enter or Space</dt><dd>Select / Start</dd><dt>Esc / Backspace</dt><dd>Menu</dd>
+        <dt>C / V</dt><dd>L3 / R3</dd><dt>I J K L</dt><dd>Left stick</dd><dt>T F G H</dt><dd>Right stick</dd>
+      </dl>
+    </div>
+  </dialog>
+  <details id="installHelp">
+    <summary>Add to Home Screen</summary>
+    <p>On iPhone, use Safari’s Share menu and enable Open as Web App if offered. On Android, open your browser menu for available install or shortcut options.</p>
+  </details>
 </main>
 <script>
-const screen = document.getElementById("screen"), status = document.getElementById("status");
-function say(msg, bad) { status.textContent = msg; status.className = bad ? "bad" : ""; }
+"use strict";
+const $ = id => document.getElementById(id);
+const landscape = matchMedia("(orientation: landscape)");
+const screen = $("screen");
+let pageActive = true, gamepadActive = false, animation;
+let screenshotTimer, screenshotRequest, screenshotURL;
+let commands = Promise.resolve();
 
-// one screenshot at a time; a request made while one is loading runs after it
-let loading = false, again = false, timer;
-function refresh() {
-  if (loading) { again = true; return; }
-  loading = true;
-  screen.src = "/api/screenshot?t=" + Date.now();
+function remoteVisible() { return pageActive && !document.hidden && !landscape.matches; }
+
+function screenMessage(text, failed = false) {
+  $("screenStatus").textContent = text;
+  $("screenStatus").classList.toggle("bad", failed);
+  $("screenStatus").classList.toggle("ready", Boolean(screenshotURL) && !failed);
 }
-screen.onload = () => { loading = false; say("Updated " + new Date().toLocaleTimeString()); if (again) { again = false; refresh(); } };
-screen.onerror = () => { loading = false; again = false; say("Couldn't get a screenshot", true); };
-screen.onclick = refresh;
-function refreshSoon() { clearTimeout(timer); timer = setTimeout(refresh, 600); }  // let the TV finish its animation
 
-// presses go one after another so the TV gets them in order
-let chain = Promise.resolve();
-function post(url) {
-  chain = chain.then(() => fetch(url, { method: "POST", headers: { "X-ATV": "1" } }))
-    .then(r => { if (!r.ok) throw 0; refreshSoon(); })
-    .catch(() => say("The Apple TV didn't respond", true));
+function scheduleScreenshot(delay) {
+  clearTimeout(screenshotTimer);
+  if (remoteVisible()) screenshotTimer = setTimeout(refreshScreenshot, delay);
 }
-const press = b => post("/api/press?button=" + b);
 
-document.querySelectorAll("[data-b]").forEach(el => el.onclick = () => press(el.dataset.b));
-document.getElementById("close").onclick = () => post("/api/close");
+async function refreshScreenshot() {
+  if (!remoteVisible() || screenshotRequest) return;
+  clearTimeout(screenshotTimer);
+  const request = new AbortController();
+  screenshotRequest = request;
+  if (!screenshotURL) screenMessage("Connecting…");
+  try {
+    const response = await fetch("/api/screenshot", {cache: "no-store", signal: request.signal});
+    if (!response.ok) throw new Error("Screenshot unavailable");
+    const picture = await response.blob();
+    if (!remoteVisible() || screenshotRequest !== request) return;
+    if (screenshotURL) URL.revokeObjectURL(screenshotURL);
+    screenshotURL = URL.createObjectURL(picture);
+    screen.src = screenshotURL;
+    screenMessage("Updated " + new Date().toLocaleTimeString());
+  } catch {
+    if (remoteVisible() && screenshotRequest === request) screenMessage("Couldn't get a screenshot", true);
+  } finally {
+    if (screenshotRequest === request) {
+      screenshotRequest = null;
+      scheduleScreenshot(5000);
+    }
+  }
+}
 
-const KEYS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
-               Enter: "select", Escape: "menu", Backspace: "menu", " ": "play" };
-document.addEventListener("keydown", e => {
-  const b = KEYS[e.key];
-  if (!b || e.altKey || e.ctrlKey || e.metaKey) return;
-  e.preventDefault();  // also stops Enter/Space from clicking the focused button a second time
-  press(b);
+function stopScreenshots() {
+  clearTimeout(screenshotTimer);
+  if (screenshotRequest) screenshotRequest.abort();
+  screenshotRequest = null;
+  screen.removeAttribute("src");
+  if (screenshotURL) URL.revokeObjectURL(screenshotURL);
+  screenshotURL = null;
+  screenMessage("");
+}
+
+function remoteCommand(path) {
+  commands = commands.then(async () => {
+    if (!remoteVisible()) return;
+    const response = await fetch("/api/" + path, {method: "POST", headers: {"X-ATV": "1"}});
+    if (!response.ok) throw new Error("Remote command failed");
+    scheduleScreenshot(600);
+  }).catch(() => { if (remoteVisible()) screenMessage("The Apple TV didn't respond", true); });
+}
+
+function remotePress(button) { remoteCommand("press?button=" + button); }
+screen.onclick = refreshScreenshot;
+document.querySelectorAll("[data-command]").forEach(button => {
+  button.onclick = () => remotePress(button.dataset.command);
 });
+$("closeApp").onclick = () => remoteCommand("close");
+const remoteKeys = {ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  Enter: "select", Escape: "menu", Backspace: "menu", " ": "play"};
+const surface = $("surface"), playerSlots = [...surface.querySelectorAll("[data-player]")];
+const playerDialog = $("playerDialog");
+const touchPoints = new Map(), buttonElements = [...surface.querySelectorAll("[data-bit]")];
+const heldKeys = new Set();
+const padKeys = new Map(Object.entries({
+  ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4,
+  KeyZ: 5, KeyX: 6, KeyA: 7, KeyS: 8, KeyQ: 9, KeyW: 10, Digit1: 11, Digit2: 12,
+  ShiftLeft: 13, ShiftRight: 13, Space: 14, Enter: 14, KeyC: 15, KeyV: 16, Escape: 17, Backspace: 17,
+  KeyJ: 0, KeyL: 0, KeyI: 0, KeyK: 0, KeyF: 0, KeyH: 0, KeyT: 0, KeyG: 0
+}));
+const standard = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1, 2, 3, 4, 17];
+let socket, token = null, sequence = 0, selected = 0, last = null, previousTime = 0;
+let userSlot = null, reconnect = 0, lastPing = 0, sentPings = new Map(), samples = [];
+let pendingSlot;
+let lastHaptic = 0, physicalOptions = "";
+let availablePlayers = 3, physical = neutral(), painted = null;
 
-refresh();
+function neutral() { return {buttons: 0, axes: [0, 0, 0, 0, 0, 0]}; }
+
+function updateText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function show(text, ready = false) {
+  if ($("message").textContent !== text) $("message").textContent = text;
+  $("message").dataset.ready = ready;
+}
+
+async function slots() {
+  if (!gamepadActive) return;
+  try {
+    const response = await fetch("/api/gamepad/slots", {cache: "no-store"});
+    if (!response.ok) return;
+    availablePlayers = (await response.json()).available;
+    renderPlayers();
+  } catch { /* The socket reports connection failures. */ }
+}
+
+function renderPlayers() {
+  for (const button of playerSlots) {
+    const position = Number(button.dataset.player), active = selected === position;
+    const occupied = !(availablePlayers & (1 << (position - 1))) && !active && Number(userSlot) !== position;
+    button.setAttribute("aria-pressed", active);
+    button.dataset.busy = occupied;
+    button.title = "Player " + position + (occupied ? " in use" : active ? " · Disconnect" : " · Connect");
+    button.setAttribute("aria-description", occupied ? "In use" : active ? "Connected" : "Available");
+  }
+}
+
+function latchNeutral() {
+  touchPoints.clear();
+  heldKeys.clear();
+  physical = neutral();
+  send(physical, true);
+  drawTouch(physical);
+}
+
+function closeSession(retry = false) {
+  latchNeutral();
+  clearTimeout(reconnect);
+  if (!retry) userSlot = null;
+  if (socket) socket.close(1000);
+}
+
+function connect(slot) {
+  if (socket || !gamepadActive) return;
+  clearTimeout(reconnect);
+  userSlot = slot;
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/gamepad/ws?player=" + slot);
+  socket = ws;
+  ws.binaryType = "arraybuffer";
+  show("Connecting P" + slot + "…");
+  renderPlayers();
+  ws.onmessage = event => {
+    if (!gamepadActive || ws.readyState !== WebSocket.OPEN) return;
+    if (typeof event.data === "string") {
+      const hello = JSON.parse(event.data);
+      if (hello.version !== 1 || hello.player !== Number(slot)) { ws.close(4002); return; }
+      selected = hello.player;
+      token = hello.token;
+      sequence = 0;
+      last = null;
+      sentPings.clear();
+      samples = [];
+      $("rtt").textContent = "";
+      show("Player " + selected + " connected", true);
+      document.body.classList.add("playing");
+      renderPlayers();
+      slots();
+      return;
+    }
+    const payload = new DataView(event.data);
+    if (payload.byteLength !== 9 || payload.getUint8(0) !== 2) return;
+    const id = payload.getUint32(5, true), start = sentPings.get(id);
+    if (start == null) return;
+    sentPings.delete(id);
+    samples.push(performance.now() - start);
+    if (samples.length > 30) samples.shift();
+    const ordered = [...samples].sort((a, b) => a - b);
+    $("rtt").textContent = "LAN RTT " + Math.round(ordered[Math.floor(ordered.length / 2)]) + " ms · P95 " +
+      Math.round(ordered[Math.ceil(ordered.length * .95) - 1]) + " ms";
+  };
+  ws.onclose = event => {
+    const wasOpen = token !== null;
+    socket = null; token = null; selected = 0; last = null;
+    $("rtt").textContent = "";
+    document.body.classList.remove("playing");
+    if (!userSlot || !gamepadActive) show("");
+    else if (userSlot !== slot) { connect(userSlot); return; }
+    else if (event.code === 1000) reconnect = setTimeout(() => { if (userSlot === slot) connect(slot); }, 250);
+    else if (!wasOpen || event.code === 1008) {
+      userSlot = null;
+      show("P" + slot + " unavailable");
+    } else {
+      show("Connection lost. Reconnecting…");
+      reconnect = setTimeout(() => { if (userSlot) connect(userSlot); }, 800);
+    }
+    renderPlayers();
+    syncGamepadActivity();
+    slots();
+  };
+}
+
+function send(state, force = false) {
+  if (token === null || !socket || socket.readyState !== WebSocket.OPEN) return;
+  const at = performance.now(), digital = !last || state.buttons !== last.buttons;
+  const analog = !last || state.axes.some((axis, i) => axis !== last.axes[i]);
+  if (!force && !digital && (!analog || at - previousTime < 16) && at - previousTime < 150) return;
+  if (socket.bufferedAmount > 8192) { socket.close(); return; }
+  if (!force && !digital && socket.bufferedAmount > 1024) return;
+  const payload = new DataView(new ArrayBuffer(19));
+  payload.setUint8(0, 1);
+  payload.setUint32(1, token, true);
+  payload.setUint32(5, ++sequence, true);
+  payload.setUint32(9, state.buttons, true);
+  state.axes.forEach((value, i) => i < 4 ? payload.setInt8(13 + i, value) : payload.setUint8(13 + i, value));
+  socket.send(payload.buffer);
+  last = state;
+  previousTime = at;
+}
+
+function touchState() {
+  const state = neutral();
+  for (const pointer of touchPoints.values()) {
+    if (pointer.stick !== undefined) {
+      state.axes[pointer.stick] = pointer.x;
+      state.axes[pointer.stick + 1] = pointer.y;
+    } else state.buttons |= pointer.buttons;
+  }
+  if (state.buttons & (1 << 11)) state.axes[4] = 255;
+  if (state.buttons & (1 << 12)) state.axes[5] = 255;
+  return state;
+}
+
+function drawTouch(state) {
+  if (painted && state.buttons === painted.buttons && state.axes.every((axis, i) => axis === painted.axes[i])) return;
+  painted = state;
+  for (const button of buttonElements) button.classList.toggle("active", Boolean(state.buttons & (1 << button.dataset.bit)));
+  surface.querySelectorAll(".stick").forEach(stick => {
+    const i = Number(stick.dataset.stick);
+    stick.firstElementChild.style.transform = "translate(" + (state.axes[i] * .56) + "%," + (state.axes[i + 1] * .56) + "%)";
+  });
+}
+
+function updateInput() {
+  if ($("keysDialog").open || playerDialog.open) {
+    send(neutral());
+    return;
+  }
+  const state = touchState();
+  state.buttons |= physical.buttons;
+  for (const key of heldKeys) {
+    const bit = padKeys.get(key);
+    if (bit) state.buttons |= 1 << bit;
+  }
+  const axis = (negative, positive) => 127 * (Number(heldKeys.has(positive)) - Number(heldKeys.has(negative)));
+  const keys = [axis("KeyJ", "KeyL"), axis("KeyI", "KeyK"), axis("KeyF", "KeyH"), axis("KeyT", "KeyG"), 0, 0];
+  state.axes = state.axes.map((touch, i) => {
+    const combined = Math.abs(physical.axes[i]) > Math.abs(touch) ? physical.axes[i] : touch;
+    return Math.abs(keys[i]) > Math.abs(combined) ? keys[i] : combined;
+  });
+  if (state.buttons & (1 << 11)) state.axes[4] = 255;
+  if (state.buttons & (1 << 12)) state.axes[5] = 255;
+  drawTouch(state);
+  send(state);
+}
+
+document.addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey ||
+      document.querySelector("dialog[open]") || event.target.closest("input, select, textarea, [contenteditable]") ||
+      ((event.code === "Enter" || event.code === "Space") && event.target.closest("a, button, summary"))) return;
+  if (remoteVisible() && !userSlot) {
+    const button = remoteKeys[event.key];
+    if (button) { event.preventDefault(); remotePress(button); }
+    return;
+  }
+  if (!gamepadActive || !padKeys.has(event.code)) return;
+  event.preventDefault();
+  if (heldKeys.has(event.code)) return;
+  heldKeys.add(event.code);
+  updateInput();
+});
+document.addEventListener("keyup", event => {
+  if (!heldKeys.delete(event.code)) return;
+  event.preventDefault();
+  updateInput();
+});
+window.addEventListener("blur", latchNeutral);
+
+function updatePointer(event) {
+  const p = touchPoints.get(event.pointerId);
+  if (!p) return;
+  if (p.stick !== undefined) {
+    const rect = p.region.getBoundingClientRect();
+    const x = (event.clientX - rect.x - rect.width / 2) / (rect.width * .38);
+    const y = (event.clientY - rect.y - rect.height / 2) / (rect.height * .38);
+    const distance = Math.hypot(x, y);
+    p.x = distance < .12 ? 0 : Math.round(127 * x / Math.max(distance, 1));
+    p.y = distance < .12 ? 0 : Math.round(127 * y / Math.max(distance, 1));
+  } else if (p.dpad) {
+    const r = p.region.getBoundingClientRect();
+    const x = (event.clientX - r.x) / r.width - .5, y = (event.clientY - r.y) / r.height - .5;
+    p.buttons = Math.hypot(x, y) <= .20 ? 0 :
+      (x > .16 ? 1 << 4 : x < -.16 ? 1 << 3 : 0) |
+      (y > .16 ? 1 << 2 : y < -.16 ? 1 << 1 : 0);
+  } else if (p.slide && event.type === "pointermove") {
+    const button = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-bit]");
+    p.buttons = button && p.slide.contains(button) ? 1 << Number(button.dataset.bit) : 0;
+  }
+  updateInput();
+}
+
+surface.addEventListener("pointerdown", event => {
+  const stick = event.target.closest(".stick"), button = event.target.closest("[data-bit]");
+  const dpad = event.target.closest(".gamepad-ring");
+  const slide = event.target.closest("[data-slide-buttons]");
+  if (!stick && !button && !dpad) return;
+  event.preventDefault();
+  if ($("haptics").checked && navigator.vibrate && button && performance.now() - lastHaptic > 35) {
+    lastHaptic = performance.now();
+    navigator.vibrate(12);
+  }
+  if (stick && [...touchPoints.values()].some(p => p.region === stick)) return;
+  surface.setPointerCapture(event.pointerId);
+  touchPoints.set(event.pointerId, stick ? {region: stick, stick: Number(stick.dataset.stick), x: 0, y: 0} :
+    dpad ? {region: dpad, dpad: true} : {buttons: 1 << Number(button.dataset.bit), slide});
+  updatePointer(event);
+});
+surface.addEventListener("pointermove", updatePointer);
+for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) surface.addEventListener(name, event => {
+  if (!touchPoints.delete(event.pointerId)) return;
+  updateInput();
+});
+surface.addEventListener("contextmenu", event => event.preventDefault());
+
+function physicalState() {
+  const state = neutral();
+  let description = "Gamepad API " + (navigator.getGamepads ? "available" : "unavailable") +
+    " · Secure context " + (window.isSecureContext ? "yes" : "no");
+  let pads = [];
+  try { if (navigator.getGamepads) pads = Array.from(navigator.getGamepads()).filter(pad => pad && pad.connected); }
+  catch (error) { description += " · " + error.name; }
+  updateText($("capability"), description);
+  const chooser = $("padDevice"), previous = chooser.value;
+  const list = JSON.stringify(pads.map(pad => [pad.index, pad.id]));
+  if (physicalOptions !== list) {
+    chooser.replaceChildren(...pads.map(pad => new Option(pad.id, pad.index)));
+    if (pads.some(pad => String(pad.index) === previous)) chooser.value = previous;
+    $("padChoice").hidden = pads.length < 2;
+    physicalOptions = list;
+  }
+  const gamepad = pads.find(pad => String(pad.index) === chooser.value) || pads[0];
+  const led = $("physicalLed"), connected = String(Boolean(gamepad));
+  if (led.dataset.connected !== connected) {
+    led.dataset.connected = connected;
+    const text = "Physical controller " + (gamepad ? "connected" : "disconnected");
+    $("physicalDetails").setAttribute("aria-label", text + ". Details.");
+    $("physicalDetails").title = text;
+  }
+  if (!gamepad) {
+    updateText($("physical"), "Connect your controller and press any button.");
+    updateText($("physicalState"), "");
+    return state;
+  }
+  updateText($("physical"), gamepad.id + (gamepad.mapping === "standard" ? " · Standard mapping" : " · Best-effort mapping"));
+  standard.forEach((bit, i) => { if (gamepad.buttons[i]?.pressed) state.buttons |= 1 << bit; });
+  if (gamepad.mapping !== "standard" && gamepad.buttons.length < 16 && gamepad.axes.length > 4) {
+    const hat = gamepad.axes[gamepad.axes.length - 1], index = Math.round((hat + 1) * 3.5);
+    const compass = [2, 18, 16, 20, 4, 12, 8, 10];
+    if (index >= 0 && index < 8 && Math.abs(hat - (index / 3.5 - 1)) < .07) state.buttons |= compass[index];
+  }
+  for (let i = 0; i < 4; ++i) {
+    const value = gamepad.axes[i] || 0;
+    state.axes[i] = Math.abs(value) < .12 ? 0 : Math.round(127 * Math.max(-1, Math.min(1, value)));
+  }
+  const pressure = value => Math.round(255 * Math.max(0, Math.min(1, value || 0)));
+  state.axes[4] = pressure(gamepad.buttons[6]?.value);
+  state.axes[5] = pressure(gamepad.buttons[7]?.value);
+  updateText($("physicalState"), "Buttons " + gamepad.buttons.flatMap((b, i) => b.pressed ? [i] : []).join(", ") +
+    " · Axes " + Array.from(gamepad.axes, value => value.toFixed(2)).join(", "));
+  return state;
+}
+
+function tick(now) {
+  if (gamepadActive) {
+    physical = physicalState();
+    updateInput();
+    if (token !== null && socket.readyState === WebSocket.OPEN && now - lastPing > 1500 && socket.bufferedAmount < 1024) {
+      lastPing = now;
+      const message = new DataView(new ArrayBuffer(9)), id = Math.floor(now) >>> 0;
+      message.setUint8(0, 2); message.setUint32(1, token, true); message.setUint32(5, id, true);
+      if (sentPings.size >= 8) sentPings.clear();
+      sentPings.set(id, now); socket.send(message.buffer);
+    }
+    animation = requestAnimationFrame(tick);
+  }
+}
+
+for (const button of playerSlots) button.onclick = () => {
+  const next = button.dataset.player;
+  pendingSlot = userSlot === next ? null : next;
+  const action = !pendingSlot ? "Disconnect" : userSlot ? "Switch" : "Connect";
+  const prefix = {Disconnect: "Disconnect", Switch: "Switch to", Connect: "Connect as"};
+  $("playerHeading").textContent = prefix[action] + " Player " + next + "?";
+  $("confirmPlayer").textContent = action;
+  latchNeutral();
+  playerDialog.showModal();
+};
+$("cancelPlayer").onclick = () => playerDialog.close();
+$("confirmPlayer").onclick = () => {
+  const next = pendingSlot;
+  playerDialog.close();
+  if (!next) { closeSession(); syncGamepadActivity(); return; }
+  (landscape.matches ? surface : $("remoteView")).focus({preventScroll: true});
+  const previous = socket;
+  userSlot = next;
+  syncGamepadActivity();
+  if (previous) {
+    latchNeutral();
+    previous.close(1000);
+  } else connect(next);
+};
+$("padDevice").onchange = () => { physical = neutral(); updateInput(); };
+$("physicalDetails").onclick = () => $("diagnostics").showModal();
+$("closePhysical").onclick = () => $("diagnostics").close();
+$("diagnostics").onclick = event => {
+  const box = $("diagnostics").getBoundingClientRect();
+  if (event.target === $("diagnostics") &&
+      (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom))
+    $("diagnostics").close();
+};
+if (navigator.vibrate) $("hapticsSetting").hidden = false;
+$("haptics").onchange = () => { try { localStorage.setItem("atv.gamepad.haptics", $("haptics").checked ? "1" : "0"); } catch { } };
+try {
+  $("haptics").checked = localStorage.getItem("atv.gamepad.haptics") === "1";
+} catch { }
+if (navigator.standalone) $("installHelp").hidden = true;
+const keysDialog = $("keysDialog");
+document.querySelectorAll(".keys-help").forEach(button => button.onclick = () => {
+  latchNeutral();
+  $("remoteKeysHelp").hidden = landscape.matches;
+  keysDialog.showModal();
+});
+$("closeKeys").onclick = () => keysDialog.close();
+
+function syncGamepadActivity() {
+  const active = pageActive && !document.hidden && (landscape.matches || Boolean(userSlot));
+  if (active === gamepadActive) return;
+  gamepadActive = active;
+  if (active) {
+    slots();
+    if (userSlot) connect(userSlot);
+    animation = requestAnimationFrame(tick);
+  } else {
+    cancelAnimationFrame(animation);
+    if (playerDialog.open) playerDialog.close();
+    if ($("diagnostics").open) $("diagnostics").close();
+    closeSession(true);
+  }
+}
+
+function syncView() {
+  const target = landscape.matches ? surface : $("portraitPlayers");
+  if ($("playerControls").parentElement !== target) target.append($("playerControls"));
+  const sessionTarget = landscape.matches ? $("landscapeSession") : $("portraitSession");
+  if ($("session").parentElement !== sessionTarget) sessionTarget.append($("session"));
+  $("remoteView").hidden = landscape.matches;
+  $("gamepadView").hidden = !landscape.matches;
+  if (!landscape.matches && $("diagnostics").open) $("diagnostics").close();
+  if (remoteVisible()) refreshScreenshot();
+  else stopScreenshots();
+  syncGamepadActivity();
+}
+
+function orientationChanged() { latchNeutral(); syncView(); }
+if (landscape.addEventListener) landscape.addEventListener("change", orientationChanged);
+else landscape.addListener(orientationChanged);
+document.addEventListener("visibilitychange", syncView);
+window.addEventListener("pagehide", () => { pageActive = false; syncView(); });
+window.addEventListener("pageshow", () => { pageActive = true; syncView(); });
+window.addEventListener("gamepaddisconnected", () => { if (gamepadActive) { physical = neutral(); updateInput(); } });
+// Cancel Safari's pinch gesture without interrupting the Gamepad's pointer events.
+for (const type of ["gesturestart", "gesturechange"]) {
+  document.addEventListener(type, event => event.preventDefault(), {passive: false});
+}
+setInterval(slots, 3500);
+syncView();
 </script>
 </body>
 </html>

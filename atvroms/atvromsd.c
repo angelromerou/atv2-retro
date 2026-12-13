@@ -6,7 +6,7 @@
 //   POST /api/upload?name=<file>[&system=<s>]  body = the file; a .zip has its ROMs extracted.
 //                                              Without system, the console is picked by extension.
 //   POST /api/delete?system=<s>&name=<file>    deletes one game
-//   GET  /remote                               remote.html: an on-screen Apple remote for testing from a phone/PC
+//   GET  /remote                               screenshot remote in portrait, gamepad in landscape
 //   POST /api/press?button=<up|down|left|right|select|menu|play>   taps a remote button
 //   POST /api/close                            closes the open app (like holding Menu)
 //   GET  /api/screenshot                       PNG of what's on the TV
@@ -335,6 +335,8 @@ static void removeGame(int fd, const char *query) {
     replyJSON(fd, "200 OK", "{}");
 }
 
+#include "webpad.h"
+
 static void serve(int fd) {
     struct timeval tv = { 60, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -355,7 +357,6 @@ static void serve(int fd) {
     if (query) *query++ = 0;
     char *cl = strcasestr(req, "\r\nContent-Length:");
     size_t clen = cl ? strtoul(cl + 17, NULL, 10) : 0;
-    loadConsoles();
 
     if (!strcmp(method, "POST") && !strcasestr(req, "\r\nX-ATV:")) {
         reply(fd, "403 Forbidden", "text/plain", "missing X-ATV header", 20);
@@ -363,6 +364,16 @@ static void serve(int fd) {
         replyFile(fd, PAGE_DIR "index.html", "text/html; charset=utf-8");
     } else if (!strcmp(method, "GET") && !strcmp(target, "/remote")) {
         replyFile(fd, PAGE_DIR "remote.html", "text/html; charset=utf-8");
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/remote/manifest.webmanifest")) {
+        replyFile(fd, PAGE_DIR "gamepad.webmanifest", "application/manifest+json");
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/remote/icon-192.png")) {
+        replyFile(fd, PAGE_DIR "gamepad-icon-192.png", "image/png");
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/remote/icon-512.png")) {
+        replyFile(fd, PAGE_DIR "gamepad-icon-512.png", "image/png");
+    } else if (!strcmp(method, "GET") && !strcmp(target, WEBPAD_SOCKET)) {
+        webpadServe(fd, req, query);
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/api/gamepad/slots")) {
+        webpadSlots(fd);
     } else if (!strcmp(method, "POST") && !strcmp(target, "/api/press")) {
         char button[16];
         if (!param(query, "button", button, sizeof button) || atvremote_press(button)) replyError(fd, "Unknown button");
@@ -376,11 +387,14 @@ static void serve(int fd) {
         if (system("/usr/bin/atvopen --screenshot >/dev/null")) reply(fd, "503 Service Unavailable", "text/plain", "no screenshot", 13);
         else replyFile(fd, ATVSHOT_FILE, "image/png");
     } else if (!strcmp(method, "GET") && !strcmp(target, "/api/consoles")) {
+        loadConsoles();
         listConsoles(fd);
     } else if (!strcmp(method, "POST") && !strcmp(target, "/api/upload")) {
+        loadConsoles();
         size_t have = n - (end + 4 - req);
         upload(fd, query, clen, end + 4, have > clen ? clen : have);
     } else if (!strcmp(method, "POST") && !strcmp(target, "/api/delete")) {
+        loadConsoles();
         removeGame(fd, query);
     } else {
         reply(fd, "404 Not Found", "text/plain", "not found", 9);

@@ -6,7 +6,7 @@ set -e
 HOST=${ATV_HOST:-192.168.0.101}; PASS=${ATV_PASS:-alpine}
 cd "$(dirname "$0")/.."
 pscp -batch -q -pw "$PASS" -scp atvlaunch/ATVLaunch.dylib atvlaunch/ATVLaunch.plist atvlaunch/atvopen \
-  atvpad/atvpadd atvpad/com.atvdev.atvpadd.plist atvroms/atvromsd atvroms/com.atvdev.atvromsd.plist   atvroms/index.html atvroms/remote.html root@$HOST:/tmp/
+  atvpad/atvpadd atvpad/com.atvdev.atvpadd.plist atvroms/atvromsd atvroms/com.atvdev.atvromsd.plist   atvroms/index.html atvroms/remote.html atvroms/gamepad.webmanifest atvroms/gamepad-icon-{192,512}.png root@$HOST:/tmp/
 pscp -batch -q -pw "$PASS" -scp -r build/screensaver root@$HOST:/tmp/
 plink -batch -ssh -pw "$PASS" root@$HOST '
   cd /tmp
@@ -20,7 +20,7 @@ plink -batch -ssh -pw "$PASS" root@$HOST '
   mv atvromsd /usr/bin/ && chmod 755 /usr/bin/atvromsd
   chown -R mobile:mobile /var/mobile/Media/ROMs 2>/dev/null  # older installs ran the selftest as root, leaving it root-owned
   su mobile -c "atvromsd selftest"  # as root it would create the ROM folder that the mobile-run daemon must write to
-  mkdir -p /usr/share/atvroms && mv index.html remote.html /usr/share/atvroms/
+  mkdir -p /usr/share/atvroms && mv index.html remote.html gamepad.webmanifest gamepad-icon-192.png gamepad-icon-512.png /usr/share/atvroms/
   mv com.atvdev.atvromsd.plist /Library/LaunchDaemons/ && chown root:wheel /Library/LaunchDaemons/com.atvdev.atvromsd.plist
   launchctl load /Library/LaunchDaemons/com.atvdev.atvromsd.plist
   P=/Applications/AppleTV.app/DefaultNaturePhotos B=/var/mobile/Library/atvdev/DefaultNaturePhotos.orig

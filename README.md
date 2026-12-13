@@ -17,7 +17,7 @@ In this README, `<atv-ip>` means your Apple TV's address. Find it on the TV unde
 
 **Controls**
 - The Apple remote, Bluetooth controllers (up to 4 players), and the PC keyboard via `python tools/atvkeys.py`. The DualSense is tested. The DualShock 4 and other classic-Bluetooth pads should work but are **untested**.
-- For testing without being in front of the TV: `http://<atv-ip>/remote` shows a screenshot of the TV with remote buttons (d-pad, OK, Menu, Play/Pause, Close app) and also takes arrow keys/Enter/Esc. It works in apps and on the home screen. It's for the home network only, since it has no password.
+- Open `http://<atv-ip>/remote` on your home network. Portrait shows the original Remote and refreshes the TV screenshot. Landscape shows the two-player Gamepad and stops screenshot requests. Choose P1 or P2 for touch, keyboard or a browser-connected controller. **Keys** lists the shortcuts. On iPhone, use Add to Home Screen from this same page.
 - PS steps back one level: game → that console's game list → home screen. Apps that don't handle PS themselves (Doom) close straight to the home screen.
 - Holding Menu on the remote for 1.5 s always closes the current app.
 - The screensaver's default photos are replaced with the console logos (made by `tools/make-menu.py`, installed by `tools/install-system.sh`).
