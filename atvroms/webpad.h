@@ -173,7 +173,8 @@ static bool webpadSend(int fd, unsigned opcode, const void *payload, size_t leng
     return send(fd, frame, length + 2, 0) == (ssize_t)(length + 2);
 }
 
-static void webpadTarget(int udp, int player, WebpadTarget *target, WebpadState *sent, uint32_t *suppressed) {
+static void webpadTarget(int udp, int player, WebpadTarget *target, WebpadState *sent,
+                         uint32_t *suppressed, uint32_t *stick) {
     WebpadTarget current;
     current.pid = atvremote_active_app(&current.flags);
     if (current.pid == target->pid && current.flags == target->flags) return;
@@ -181,6 +182,7 @@ static void webpadTarget(int udp, int player, WebpadTarget *target, WebpadState 
         webpadApply(udp, player, *target, sent, &(WebpadState){0});
     *suppressed |= sent->buttons;
     *sent = (WebpadState){0};
+    *stick = 0;
     *target = current;
 }
 
@@ -188,7 +190,7 @@ static void webpadSession(int fd, int player, uint32_t key, int udp) {
     uint64_t now = webpadMillis(), last = now, rateSince = now, nextCheck = 0;
     unsigned count = 0;
     int closeCode = 1001;
-    uint32_t sequence = 0, suppressed = 0, lastButtons = 0;
+    uint32_t sequence = 0, suppressed = 0, lastButtons = 0, stick = 0;
     bool seen = false;
     WebpadState sent = {0};
     WebpadTarget target = {0};
@@ -198,7 +200,7 @@ static void webpadSession(int fd, int player, uint32_t key, int udp) {
         now = webpadMillis();
         if (now - last >= WEBPAD_IDLE_MS) break;
         if (now >= nextCheck) {
-            webpadTarget(udp, player, &target, &sent, &suppressed);
+            webpadTarget(udp, player, &target, &sent, &suppressed, &stick);
             if (webpadOccupied(player)) { closeCode = 1008; break; }
             nextCheck = now + 100;
         }
@@ -206,6 +208,7 @@ static void webpadSession(int fd, int player, uint32_t key, int udp) {
             suppressed |= sent.buttons;
             webpadApply(udp, player, target, &sent, &(WebpadState){0});
             sent = (WebpadState){0};
+            stick = 0;
         }
         struct pollfd readable = {fd, POLLIN, 0};
         int ready = poll(&readable, 1, 25);
@@ -245,7 +248,7 @@ static void webpadSession(int fd, int player, uint32_t key, int udp) {
             const uint32_t allowed = (1u << (ATVPAD_HOME + 1)) - 2;
             WebpadState next = { .buttons = le32(payload + 9) & allowed };
             if (next.buttons != lastButtons) {
-                webpadTarget(udp, player, &target, &sent, &suppressed);
+                webpadTarget(udp, player, &target, &sent, &suppressed, &stick);
                 lastButtons = next.buttons;
             }
             for (unsigned i = 0; i < 4; ++i) {
@@ -253,12 +256,9 @@ static void webpadSession(int fd, int player, uint32_t key, int udp) {
                 next.axes[i] = (axis < -127 ? -127 : axis) * 258;
             }
             for (unsigned i = 0; i < 2; ++i) next.axes[4 + i] = payload[17 + i] * 128;
-            // Existing applications only see digital directions. The PSX frontend consumes raw axes.
             if (!(target.flags & ATVREMOTE_WANTS_AXES)) {
-                if (next.axes[0] < -14000) next.buttons |= 1u << ATVPAD_LEFT;
-                if (next.axes[0] >  14000) next.buttons |= 1u << ATVPAD_RIGHT;
-                if (next.axes[1] < -14000) next.buttons |= 1u << ATVPAD_UP;
-                if (next.axes[1] >  14000) next.buttons |= 1u << ATVPAD_DOWN;
+                stick = atvpad_stick_directions(next.axes[0], next.axes[1], stick);
+                next.buttons |= stick;
             }
             suppressed &= next.buttons;
             next.buttons &= ~suppressed;

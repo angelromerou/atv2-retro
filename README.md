@@ -13,11 +13,12 @@ In this README, `<atv-ip>` means your Apple TV's address. Find it on the TV unde
 **Home-screen apps**
 - Doom.
 - NES, SNES, Game Boy (also plays Game Boy Color), GBA and Genesis. Each one opens a grid of its games.
+- [Neo Geo MVS/AES](docs/neogeo.md) and [PlayStation](docs/psx-webpad.md), available as separate add-ons.
 - Controllers, for pairing Bluetooth pads.
 
 **Controls**
 - The Apple remote, Bluetooth controllers (up to 4 players), and the PC keyboard via `python tools/atvkeys.py`. The DualSense is tested. The DualShock 4 and other classic-Bluetooth pads should work but are **untested**.
-- Open `http://<atv-ip>/remote` on your home network. Portrait shows the original Remote and refreshes the TV screenshot. Landscape shows the two-player Gamepad and stops screenshot requests. Choose P1 or P2 for touch, keyboard or a browser-connected controller. **Keys** lists the shortcuts. On iPhone, use Add to Home Screen from this same page.
+- Open `http://<atv-ip>/remote` on the home network. Portrait shows a TV screenshot and the Apple TV remote buttons, with matching keyboard shortcuts. Landscape opens the two-player Gamepad and stops screenshot requests.
 - PS steps back one level: game → that console's game list → home screen. Apps that don't handle PS themselves (Doom) close straight to the home screen.
 - Holding Menu on the remote for 1.5 s always closes the current app.
 - The screensaver's default photos are replaced with the console logos (made by `tools/make-menu.py`, installed by `tools/install-system.sh`).
@@ -28,16 +29,18 @@ In this README, `<atv-ip>` means your Apple TV's address. Find it on the TV unde
 Open `http://<atv-ip>` in a browser on any phone or computer on the same network, then drop ROM files onto the page or tap **Choose files**. (Each console's game list on the TV shows this address in its top-right corner.)
 
 - The console is picked from the file type. For an ambiguous file, pick the console on the page first.
-- Zipped ROMs are unpacked for you.
+- The uploader unpacks ZIPs for the original cartridge consoles and keeps Neo Geo sets intact. PlayStation CUE/BIN uploads are grouped as one game. The library page shows the status of user-supplied BIOS files.
 - The page lists the games already on the Apple TV, each with a **Delete** button. Deleting keeps the game's battery save. Reopen a console on the TV to see changes.
 - From Git Bash you can also run `tools/add-roms.sh snes "Some Game (USA).sfc"` (consoles: nes snes gb gba md).
 
 - ROMs live in `/var/mobile/Media/ROMs/<console>/`.
 - Tags like `(USA)` and `[!]` are hidden from game titles.
 - Battery saves go to `/var/mobile/Documents/retro/saves/<console>/`. They are written within about 2 s of changing, so closing with PS is safe.
-- In-game controls use the SNES button layout by position: Cross = B, Circle = A, Square = Y, Triangle = X, plus L1/R1/L2/R2, Create = Select and Options = Start.
+- See the [per-console controller mapping](docs/controllers.md) for gameplay buttons, stick behavior and Neo Geo Coin.
 
 ## Pairing a controller
+
+The [Web Gamepad guide](docs/psx-webpad.md#web-gamepad) covers P1/P2 selection, the touch layout, keyboard shortcuts and browser-connected controllers.
 
 1. Open **Controllers**.
 2. Put the pad in pairing mode: DualSense = hold Create + PS, DualShock 4 (untested) = hold Share + PS, until the light blinks fast.
@@ -57,6 +60,8 @@ Paired pads reconnect when you press PS. Xbox Series and current Xbox One pads c
 
 ## Building and deploying
 
+The [Neo Geo](docs/neogeo.md) and [PlayStation](docs/psx-webpad.md#build-install-and-rollback) guides cover the add-on builds, installation and rollback. To install both on a clean base system, install Neo Geo first, then PlayStation. Roll back in reverse order so each installer restores the service version it backed up.
+
 Builds run in WSL Ubuntu and deploys run in Git Bash. Run `toolchain/setup.sh` once first.
 
 ```bash
@@ -66,7 +71,7 @@ wsl -d Ubuntu -- bash tools/build-consoles.sh    # Retro + core -> apps/consoles
 wsl -d Ubuntu -- bash apps/doom/build.sh
 wsl -d Ubuntu -- bash apps/controllers/build.sh
 wsl -d Ubuntu -- bash atvpad/build.sh            # controller daemon
-wsl -d Ubuntu -- bash -c 'cd atvroms && ../toolchain/atv-cc -O2 -Wall -Wno-unused-function atvromsd.c   -framework CoreFoundation -lz -o atvromsd'      # add-games web page
+wsl -d Ubuntu -- bash -c 'cd atvroms && ../toolchain/atv-cc -O2 -Wall -Wno-unused-function atvromsd.c -framework CoreFoundation -lz -o atvromsd'
 wsl -d Ubuntu -- bash -c 'cd atvlaunch && ../toolchain/atv-cc -O2 -dynamiclib Tweak.m -framework UIKit \
   -framework Foundation -framework IOKit -framework CoreGraphics -o ATVLaunch.dylib && ../toolchain/atv-cc -O2 atvopen.c -o atvopen'
 

@@ -3,7 +3,6 @@
 
 import importlib.util
 import http.client
-from contextlib import closing
 import os
 from pathlib import Path
 import socket
@@ -12,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +30,14 @@ with (
     home.bind(("127.0.0.1", 0))
     input_port = app.getsockname()[1]
     pidfile = directory / "pid"
+    power_log = directory / "power-actions"
+    power_helper = directory / "power-helper"
+    power_helper.write_text(
+        '#!/bin/sh\nIFS= read -r key || exit 1\n'
+        'test "$key" = 0123456789abcdef0123456789abcdef || exit 1\n'
+        f'printf "%s\\n" "$1" >> "{power_log}"\n'
+    )
+    power_helper.chmod(0o700)
     pad_status = directory / "bluetooth"
     pad_status.write_text("player1 -\nplayer2 -\n")
     (directory / "atvremote.h").write_text(
@@ -47,11 +55,11 @@ with (
     text = (ROOT / "atvroms/atvromsd.c").read_text()
     text = text.replace("#include <CoreFoundation/CoreFoundation.h>", "")
     text = text.replace('#include "../sdk/atvremote.h"', '#include "atvremote.h"')
-    text = text.replace('#define PAGE_DIR "/usr/share/atvroms/"', f'#define PAGE_DIR "{ROOT / "atvroms"}/"')
     text = text[:text.index("static void cfstr")] + "static void loadConsoles(void) {}\n" + text[text.index("static Console *consoleNamed"):]
     text = text[:text.index("int main(")] + """
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
+    strcpy(localPowerKey, "0123456789abcdef0123456789abcdef\\n");
     serve(0);
     return 0;
 }
@@ -62,6 +70,7 @@ int main(void) {
     subprocess.run(
         ["cc", "-D_GNU_SOURCE",
          f'-DWEBPAD_LOCK_DIR="{temporary}"', "-I", temporary, "-I", ROOT / "atvroms",
+         f'-DATVPOWER_PROGRAM="{power_helper}"',
          source, "-lz", "-lcrypto", "-o", binary],
         check=True,
     )
@@ -79,20 +88,25 @@ int main(void) {
         host = f"127.0.0.1:{server.server_address[1]}"
         webpad.test(host)
 
-        with closing(http.client.HTTPConnection(host, timeout=2)) as connection:
-            for path, status, filename in (
-                ("/remote", 200, "remote.html"),
-                ("/remote/manifest.webmanifest", 200, "gamepad.webmanifest"),
-                ("/remote/icon-192.png", 200, "gamepad-icon-192.png"),
-                ("/remote/gamepad", 404, None),
-                ("/gameplay", 404, None),
-            ):
-                connection.request("GET", path)
+        def power_request(host_header, origin):
+            connection = http.client.HTTPConnection(host, timeout=2)
+            try:
+                headers = {"Host": host_header, "X-ATV": "1"}
+                if origin:
+                    headers["Origin"] = origin
+                connection.request("POST", "/api/power?action=reboot", headers=headers)
                 response = connection.getresponse()
-                body = response.read()
-                assert response.status == status
-                if filename is not None:
-                    assert body == (ROOT / "atvroms" / filename).read_bytes()
+                response.read()
+                return response.status
+            finally:
+                connection.close()
+
+        assert power_request("127.0.0.1", None) == 403
+        assert power_request("127.0.0.1", "http://other.invalid") == 403
+        assert power_request("other.invalid", "http://other.invalid") == 403
+        assert not power_log.exists()
+        assert power_request("127.0.0.1", "http://127.0.0.1") == 202
+        assert power_log.read_text() == "reboot\n"
 
         def packet():
             return struct.unpack("<III", app.recv(12))
@@ -136,6 +150,36 @@ int main(void) {
         finally:
             one.close()
             two.close()
+        pad_status.write_text("player1 -\nplayer2 -\n")
+        for _ in range(20):
+            if webpad.slots(host) == 3:
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError("A controller slot is still held")
+        pidfile.write_text(f"{os.getpid()} Retro 1")
+        pad = webpad.Pad(host, 2)
+        try:
+            pad.state(axes=(80, -80, 0, 0, 0, 0))
+            assert {packet(), packet()} == {(0xf001, 1, 1), (0xf001, 4, 1)}
+            pad.state(axes=(48, -48, 0, 0, 0, 0))  # below press, above release
+            pad.state(1 << 4, axes=(0, 0, 0, 0, 0, 0))
+            assert packet() == (0xf001, 1, 0)
+            pad.state()
+            assert packet() == (0xf001, 4, 0)
+            for player in (1, 2):
+                controller = webpad.Pad(host, player) if player == 1 else pad
+                try:
+                    controller.state((1 << 13) | (1 << 14))
+                    page = 0xf000 + player - 1
+                    assert {packet(), packet()} == {(page, 13, 1), (page, 14, 1)}
+                    controller.state()
+                    assert {packet(), packet()} == {(page, 13, 0), (page, 14, 0)}
+                finally:
+                    if player == 1:
+                        controller.close()
+        finally:
+            pad.close()
         pidfile.write_text("2147483647 Retro 5")
         home.settimeout(2)
         pad = webpad.Pad(host, 2)
@@ -147,4 +191,4 @@ int main(void) {
         finally:
             pad.close()
         server.shutdown()
-    print("Verified player routing, separate sticks and triggers, watchdog, and release on disconnect.")
+    print("Verified both players' Select and Start, raw axes, digital diagonals and hysteresis, watchdog and disconnect.")

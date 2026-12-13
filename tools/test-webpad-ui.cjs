@@ -20,7 +20,9 @@ const input = (dataset = {}) => ({
   getBoundingClientRect() { return {x: 0, y: 0, width: 120, height: 120}; },
 });
 const elements = new Map(), frames = [], controller = [];
-const screenshotRequests = [], remoteRequests = [], timers = new Map(), revoked = [];
+const screenshotRequests = [], remoteRequests = [], powerRequests = [], timers = new Map(), revoked = [];
+const savedSession = new Map([["atv.power.key", "obsolete"]]);
+let powerStatus = 202;
 const byId = id => {
   if (!elements.has(id)) elements.set(id, input());
   return elements.get(id);
@@ -28,6 +30,7 @@ const byId = id => {
 const keys = [input({bit: "5"}), input({bit: "4"}), input({bit: "6"})];
 const players = [input({player: "1"}), input({player: "2"})];
 const sticks = [input({stick: "0"}), input({stick: "2"})];
+const powerOptions = ["reboot", "standby"].map(powerAction => input({powerAction}));
 const surface = byId("surface");
 surface.querySelectorAll = selector => (selector === "[data-player]" ? players : selector === "[data-bit]" ? keys : sticks);
 surface.setPointerCapture = () => {};
@@ -36,7 +39,7 @@ const listeners = {};
 const landscape = {matches: true, addEventListener(name, fn) { listeners[name] = fn; }};
 const browser = {
   document: {hidden: false, body: input(), getElementById: byId,
-    querySelectorAll: () => [],
+    querySelectorAll: selector => selector === "[data-power-action]" ? powerOptions : [],
     querySelector: () => null,
     elementFromPoint: () => hitButton ? {closest: () => hitButton} : null,
     addEventListener(name, fn) { listeners[name] = fn; }},
@@ -48,6 +51,8 @@ const browser = {
   cancelAnimationFrame: () => { animation = null; },
   matchMedia: () => landscape,
   localStorage: {getItem: () => null, setItem() {}},
+  sessionStorage: {getItem: key => savedSession.get(key), setItem: (key, value) => savedSession.set(key, value),
+    removeItem: key => savedSession.delete(key)},
   setInterval() {},
   setTimeout(fn, delay) { timers.set(++timerId, {fn, delay}); return timerId; },
   clearTimeout(id) { timers.delete(id); },
@@ -56,6 +61,10 @@ const browser = {
   fetch: (url, options) => {
     if (url === "/api/screenshot") return new Promise(resolve => screenshotRequests.push({signal: options.signal, resolve}));
     if (url.startsWith("/api/press?")) remoteRequests.push([url, options.method]);
+    if (url.startsWith("/api/power?")) {
+      powerRequests.push([url, options.method, Object.keys(options.headers).join(",")]);
+      return Promise.resolve({ok: powerStatus === 202, status: powerStatus, json: async () => ({error: "Local network required"})});
+    }
     return Promise.resolve({ok: true, json: async () => ({available: 3})});
   },
   Option: function (name, value) { this.name = name; this.value = value; },
@@ -233,8 +242,26 @@ async function checkOrientation() {
   assert.equal(screenshotRequests[3].signal.aborted, true);
 }
 
-checkOrientation().then(() => {
-  console.log("Verified multitouch, keyboard, physical controller input, and orientation-specific screenshot scheduling.");
+async function checkPowerConfirmation() {
+  const event = {preventDefault() {}};
+  assert.equal(savedSession.size, 0);
+  assert.doesNotMatch(page, /type="password"|X-ATV-Power-Key/);
+  byId("gamepadPower").onclick();
+  powerOptions[0].onclick();
+  assert.equal(powerRequests.length, 0);
+  await byId("powerConfirmStep").onsubmit(event);
+  assert.equal(byId("powerDialog").open, false);
+  byId("gamepadPower").onclick();
+  powerOptions[1].onclick();
+  assert.equal(powerRequests.length, 1);
+  powerStatus = 403;
+  await byId("powerConfirmStep").onsubmit(event);
+  assert.deepEqual(powerRequests, [["/api/power?action=reboot", "POST", "X-ATV"], ["/api/power?action=standby", "POST", "X-ATV"]]);
+  assert.equal(byId("powerStatus").textContent, "Local network required");
+}
+
+checkOrientation().then(checkPowerConfirmation).then(() => {
+  console.log("Verified input, orientation, and Power confirmation without a browser credential.");
 }).catch(error => {
   console.error(error);
   process.exitCode = 1;

@@ -1,0 +1,16 @@
+diff --git a/include/config.h b/include/config.h
+--- a/include/config.h
++++ b/include/config.h
+@@ -1,6 +1,12 @@
+ #ifndef __CONFIG_H__
+ #define __CONFIG_H__
+ 
++/* PcsxConfig contains path arrays. On Darwin every C translation unit
++ * must see the same MAXPATHLEN, independent of system header order. */
++#if defined(__APPLE__) && !defined(__ASSEMBLER__)
++#include <sys/param.h>
++#endif
++
+ #ifndef MAXPATHLEN
+ #define MAXPATHLEN 256
+ #endif

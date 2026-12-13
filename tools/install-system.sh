@@ -24,8 +24,17 @@ plink -batch -ssh -pw "$PASS" root@$HOST '
   mv com.atvdev.atvromsd.plist /Library/LaunchDaemons/ && chown root:wheel /Library/LaunchDaemons/com.atvdev.atvromsd.plist
   launchctl load /Library/LaunchDaemons/com.atvdev.atvromsd.plist
   P=/Applications/AppleTV.app/DefaultNaturePhotos B=/var/mobile/Library/atvdev/DefaultNaturePhotos.orig
-  [ -d $B ] || { mkdir -p ${B%/*} && cp -a $P $B; }  # keep Apple'"'"'s photos once, for uninstall
-  rm -f $P/* && mv screensaver/*.jpg $P/ && rm -rf screensaver
+  # Back up the stock photos once. Later updates only replace the five base photos.
+  if [ ! -d "$B" ]; then
+    mkdir -p "${B%/*}" && cp -a "$P" "$B" || exit 1
+    for photo in "$B"/*; do
+      case "${photo##*/}" in atv2-retro-*.jpg) ;; *) rm -f "$P/${photo##*/}" || exit 1 ;; esac
+    done
+  fi
+  for kind in nes snes md gb gba; do
+    mv "screensaver/$kind.jpg" "$P/" || exit 1
+  done
+  rm -rf screensaver
   killall AppleTV
   launchctl load /Library/LaunchDaemons/com.atvdev.atvpadd.plist
   echo installed'

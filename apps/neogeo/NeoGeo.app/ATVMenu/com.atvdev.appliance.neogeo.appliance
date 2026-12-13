@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ATVDEVLaunchID</key>
+	<string>com.atvdev.neogeo</string>
+	<key>ATVDEVShelfImage</key>
+	<string>com_atvdev_appliance_neogeo_shelf.png</string>
+	<key>FRApplianceCategoryDescriptors</key>
+	<array/>
+	<key>FRApplianceIdentifier</key>
+	<string>com.atvdev.appliance.neogeo</string>
+	<key>FRApplianceLocalizableNameKey</key>
+	<string>Neo Geo</string>
+	<key>FRAppliancePreferedOrderValue</key>
+	<real>5.6</real>
+	<key>FRHideIfNoCategories</key>
+	<false/>
+	<key>FRLocalizableStringsFileName</key>
+	<string>ATVDevLocalizable</string>
+	<key>FRPrincipalClass</key>
+	<string>ATVDEVAppAppliance</string>
+	<key>FRRemoteAppliance</key>
+	<true/>
+</dict>
+</plist>

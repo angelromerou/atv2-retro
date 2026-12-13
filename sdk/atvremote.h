@@ -9,13 +9,19 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <notify.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#include <sys/proc.h>
+#endif
 
 #define ATVREMOTE_PORT 37777
 #define ATVREMOTE_PIDFILE "/tmp/atvdev.pid"
@@ -33,7 +39,7 @@ enum { ATV_UP = 1, ATV_DOWN, ATV_LEFT, ATV_RIGHT, ATV_SELECT, ATV_MENU, ATV_PLAY
 // Gamepad buttons. A/B/X/Y are positions (south/east/west/north): on PlayStation pads A = Cross,
 // B = Circle, X = Square, Y = Triangle; SELECT = Share/Create, START = Options.
 // HOME = a tap on PS: closes the app, unless it opened input with ATVREMOTE_HANDLES_HOME (then it gets the event).
-// The left stick doubles as the d-pad; the right stick is reported as RS_* directions.
+// Digital targets can use the left stick as a D-pad. Legacy right-stick directions use RS_*.
 #define ATVPAD_PAGE 0xF000
 #define ATVPAD_PAIR_NOTIFICATION "com.atvdev.pad.pair"  // notify_post() this to start pairing (~30 s)
 #define ATVPAD_STATUS_FILE "/tmp/atvpad.status"         // pairing/player status written by atvpadd
@@ -41,6 +47,18 @@ enum { ATV_UP = 1, ATV_DOWN, ATV_LEFT, ATV_RIGHT, ATV_SELECT, ATV_MENU, ATV_PLAY
 enum { ATVPAD_UP = 1, ATVPAD_DOWN, ATVPAD_LEFT, ATVPAD_RIGHT, ATVPAD_A, ATVPAD_B, ATVPAD_X, ATVPAD_Y,
        ATVPAD_L1, ATVPAD_R1, ATVPAD_L2, ATVPAD_R2, ATVPAD_SELECT, ATVPAD_START, ATVPAD_L3, ATVPAD_R3,
        ATVPAD_HOME, ATVPAD_RS_UP, ATVPAD_RS_DOWN, ATVPAD_RS_LEFT, ATVPAD_RS_RIGHT, ATVPAD_COUNT };
+
+// Keep a direction latched until the stick passes a lower release threshold.
+// Merge these bits with the physical D-pad only after calculating each source's state.
+static inline uint32_t atvpad_stick_directions(int16_t x, int16_t y, uint32_t previous) {
+    const int values[] = {-(int)y, y, -(int)x, x};
+    uint32_t directions = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t bit = 1u << (ATVPAD_UP + i);
+        if (values[i] >= (previous & bit ? 10500 : 14000)) directions |= bit;
+    }
+    return directions;
+}
 
 // Axis events retain the raw third word. It holds a signed 16-bit value biased by 32768.
 enum { ATVPAD_AXIS_LX = 0x100, ATVPAD_AXIS_LY, ATVPAD_AXIS_RX, ATVPAD_AXIS_RY,
@@ -66,27 +84,91 @@ static inline int atvpad_player(uint32_t page) {
 #define ATVREMOTE_HANDLES_HOME 1  // atvremote_open_flags: deliver PS taps to the app instead of closing it
 #define ATVREMOTE_WANTS_AXES 4    // supports separate analog stick/trigger usages
 
+static int atvremote_lock_claim(void) {
+    int fd = open(ATVREMOTE_PIDFILE ".lock", O_CREAT | O_RDONLY | O_NOFOLLOW, 0644);
+    if (fd < 0) return -1;
+    if (!flock(fd, LOCK_EX)) return fd;
+    int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+static int atvremote_claim(int flags) {
+    int lock = atvremote_lock_claim();
+    if (lock < 0) return -1;
+    char tmp[] = ATVREMOTE_PIDFILE ".XXXXXX";
+    int fd = mkstemp(tmp);
+    int result = -1;
+    if (fd >= 0) {
+        char record[128];
+        int length = snprintf(record, sizeof record, "%d %s %d\n", getpid(), getprogname(), flags);
+        if (length <= 0 || (size_t)length >= sizeof record) errno = EOVERFLOW;
+        else if (!fchmod(fd, 0644) && write(fd, record, length) == length)
+            result = rename(tmp, ATVREMOTE_PIDFILE);
+        int error = errno;
+        close(fd);
+        if (result) unlink(tmp);
+        errno = error;
+    }
+    int error = errno;
+    close(lock);
+    errno = error;
+    return result;
+}
+
+static void atvremote_release(void) {
+    int lock = atvremote_lock_claim();
+    if (lock < 0) return;
+    FILE *f = fopen(ATVREMOTE_PIDFILE, "r");
+    if (f) {
+        int pid;
+        int read_pid = fscanf(f, "%d", &pid);
+        fclose(f);
+        if (read_pid == 1 && pid == getpid()) unlink(ATVREMOTE_PIDFILE);
+    }
+    close(lock);
+}
+
 // Opens the non-blocking listener and claims remote input. Returns fd or -1.
 static int atvremote_open_flags(int flags) {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
     struct sockaddr_in a; memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_port = htons(ATVREMOTE_PORT); a.sin_addr.s_addr = htonl(INADDR_ANY);
     int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) < 0) { if (fd >= 0) close(fd); return -1; }
-    fcntl(fd, F_SETFL, O_NONBLOCK);
-    FILE *f = fopen(ATVREMOTE_PIDFILE, "w");
-    if (f) { fprintf(f, "%d %s %d", getpid(), getprogname(), flags); fclose(f); }
+    int bound = bind(fd, (struct sockaddr *)&a, sizeof a);
+    if (bound < 0 && errno == EADDRINUSE) {
+        // A stalled app can retain the wildcard socket after it leaves the foreground.
+        // The on-device Remote, Web Gamepad and Bluetooth bridge send over loopback.
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bound = bind(fd, (struct sockaddr *)&a, sizeof a);
+    }
+    if (bound < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || atvremote_claim(flags)) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    atexit(atvremote_release);
     return fd;
 }
 static int atvremote_open(void) { return atvremote_open_flags(0); }
 
 // Pid of the app owning input if it is still alive, else 0; its atvremote_open_flags flags go to *flags.
 static pid_t atvremote_active_app(int *flags) {
+    if (flags) *flags = 0;
     FILE *f = fopen(ATVREMOTE_PIDFILE, "r");
     int pid = 0, fl = 0;
     char name[64];
     if (f) { if (fscanf(f, "%d %63s %d", &pid, name, &fl) < 1) pid = 0; fclose(f); }
-    if (pid <= 0 || kill(pid, 0)) { if (flags) *flags = 0; return 0; }
+    if (pid <= 0 || kill(pid, 0)) return 0;
+#ifdef __APPLE__
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    struct kinfo_proc process;
+    size_t size = sizeof process;
+    if (sysctl(mib, 4, &process, &size, NULL, 0) == 0 && (!size || process.kp_proc.p_stat == SZOMB)) return 0;
+#endif
     if (flags) *flags = fl;
     return pid;
 }
@@ -105,10 +187,14 @@ static int atvremote_launch(const char *bundle_id) {
 // Closes the app owning input (PS tap / holding Menu), back to the AppleTV home screen.
 // Returns the closed pid or 0.
 static pid_t atvremote_close_active(void) {
+    int lock = atvremote_lock_claim();
+    if (lock < 0) return 0;
     pid_t pid = atvremote_active_pid();
-    if (!pid) return 0;
-    kill(pid, SIGKILL);
-    unlink(ATVREMOTE_PIDFILE);
+    if (pid) {
+        kill(pid, SIGKILL);
+        unlink(ATVREMOTE_PIDFILE);
+    }
+    close(lock);
     return pid;
 }
 
@@ -166,12 +252,16 @@ static int atvremote_button(uint32_t page, uint32_t usage) {
 
 // Reads one pending event. Returns 1 and fills button/down, 0 when the queue is empty.
 // button is 0 for page/usage pairs not in atvremote_button (raw values still in *page/*usage if non-NULL).
-static int atvremote_poll(int fd, int *button, int *down, uint32_t *page, uint32_t *usage) {
+static int atvremote_poll_value(int fd, int *button, int *down, uint32_t *page, uint32_t *usage, uint32_t *value) {
     uint32_t p[3];
     if (recv(fd, p, sizeof p, 0) != sizeof p) return 0;
     *button = atvremote_button(p[0], p[1]); *down = p[2] != 0;
     if (page) *page = p[0];
     if (usage) *usage = p[1];
+    if (value) *value = p[2];
     return 1;
+}
+static int atvremote_poll(int fd, int *button, int *down, uint32_t *page, uint32_t *usage) {
+    return atvremote_poll_value(fd, button, down, page, usage, NULL);
 }
 #endif
