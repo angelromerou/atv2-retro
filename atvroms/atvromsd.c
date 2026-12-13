@@ -6,7 +6,7 @@
 //   POST /api/upload?name=<file>[&system=<s>]  body = the file; a .zip has its ROMs extracted.
 //                                              Without system, the console is picked by extension.
 //   POST /api/delete?system=<s>&name=<file>    deletes one game
-//   GET  /remote                               remote.html: an on-screen Apple remote for testing from a phone/PC
+//   GET  /remote                               portrait Apple TV remote and landscape gamepad
 //   POST /api/press?button=<up|down|left|right|select|menu|play>   taps a remote button
 //   POST /api/close                            closes the open app (like holding Menu)
 //   GET  /api/screenshot                       PNG of what's on the TV
@@ -14,25 +14,38 @@
 // POSTs must carry an X-ATV header: other websites can't add one without CORS, so they can't drive the TV.
 // Runs as mobile once port 80 is open. `atvromsd selftest` checks the zip and name handling.
 #include <CoreFoundation/CoreFoundation.h>
+#include <arpa/inet.h>
 #include <assert.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+#include <sys/mount.h>
+#else
+#include <openssl/evp.h>
+#include <sys/vfs.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <zlib.h>
 #include "../sdk/atvremote.h"
+#include "../sdk/atvpsx.h"
+#include "power.h"
 
 #define PORT 80
 #define PAGE_DIR "/usr/share/atvroms/"
 #define MAX_UPLOAD (64 << 20)  // the biggest GBA ROM is 32 MB
+#define MAX_PSX_UPLOAD (2u << 30)
 #define MOBILE_UID 501
 
 // ---- consoles ----
@@ -89,6 +102,12 @@ static const char *extOf(const char *name) { const char *dot = strrchr(name, '.'
 static int takesExt(Console *c, const char *ext) {
     for (int i = 0; i < c->nexts; i++) if (!strcasecmp(c->exts[i], ext)) return 1;
     return 0;
+}
+
+static int keepsZip(const Console *c) { return c && !strcmp(c->system, "neogeo"); }
+static int isPSX(const Console *c) { return c && !strcmp(c->system, "psx"); }
+static int isNeoGeoBios(const Console *c, const char *name) {
+    return keepsZip(c) && !strcasecmp(name, "neogeo.zip");
 }
 
 static Console *consoleForExt(const char *ext) {
@@ -150,6 +169,100 @@ static void putJSONString(Buf *b, const char *s) {
 
 static int byName(const void *a, const void *b) { return strcasecmp(*(char **)a, *(char **)b); }
 
+static const struct { const char *system, *name, *md5, *kind; unsigned size; } extraFirmware[] = {
+    {"gba", "gba_bios.bin", "a860e8c0b6d573d191e4ec7db1b1e4f6", "gba", 16384},
+    {"nes", "disksys.rom", "ca30b50f880eb660a320674ed365ef7a", "fds", 8192}
+};
+#ifndef ATV_SYSTEM_DIR
+#define ATV_SYSTEM_DIR "/var/mobile/Documents/retro/system"
+#endif
+
+static int extraBiosIndex(const Console *console, const char *name) {
+    for (unsigned i = 0; console && i < sizeof extraFirmware / sizeof *extraFirmware; ++i)
+        if (!strcmp(console->system, extraFirmware[i].system) &&
+            (!name || !strcasecmp(name, extraFirmware[i].name))) return i;
+    return -1;
+}
+
+static int biosMatches(int input, unsigned expectedSize, const char *hash) {
+    struct stat s;
+    if (fstat(input, &s) || !S_ISREG(s.st_mode) || s.st_size != expectedSize) return 0;
+    unsigned char data[16384], digest[16];
+#ifdef __APPLE__
+    CC_MD5_CTX md5;
+    CC_MD5_Init(&md5);
+#else
+    EVP_MD_CTX *md5 = EVP_MD_CTX_new();
+    if (!md5) return 0;
+    if (!EVP_DigestInit_ex(md5, EVP_md5(), NULL)) { EVP_MD_CTX_free(md5); return 0; }
+#endif
+    int ok = 1;
+    for (off_t pos = 0; pos < s.st_size; pos += sizeof data) {
+        size_t remaining = (size_t)(s.st_size - pos);
+        size_t length = remaining < sizeof data ? remaining : sizeof data;
+        if (pread(input, data, length, pos) != (ssize_t)length) { ok = 0; break; }
+#ifdef __APPLE__
+        CC_MD5_Update(&md5, data, length);
+#else
+        if (!EVP_DigestUpdate(md5, data, length)) { ok = 0; break; }
+#endif
+    }
+#ifdef __APPLE__
+    CC_MD5_Final(digest, &md5);
+#else
+    if (!EVP_DigestFinal_ex(md5, digest, NULL)) ok = 0;
+    EVP_MD_CTX_free(md5);
+#endif
+    if (!ok) return 0;
+    char hex[33];
+    for (unsigned i = 0; i < sizeof digest; ++i) snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    return !strcmp(hex, hash);
+}
+
+static void putBiosStatus(Buf *out, Console *console) {
+    if (keepsZip(console)) {
+        int f = open(ATVGAME_ROM_DIR "/neogeo/neogeo.zip", O_RDONLY | O_NOFOLLOW);
+        char signature[4];
+        int valid = f >= 0 && read(f, signature, sizeof signature) == sizeof signature &&
+            !memcmp(signature, "PK\x03\x04", 4);
+        if (f >= 0) close(f);
+        puts_(out, ",\"bios\":{\"required\":true,\"present\":");
+        puts_(out, valid ? "true,\"files\":[\"neogeo.zip\"]}" : "false,\"files\":[]}");
+    } else if (isPSX(console)) {
+        char path[512];
+        unsigned matched = 0, invalid = 0;
+        puts_(out, ",\"bios\":{\"required\":false,\"files\":[");
+        for (unsigned i = 0; i < sizeof psxBioses / sizeof *psxBioses; ++i) {
+            snprintf(path, sizeof path, ATVPSX_BIOS_DIR "/%s", psxBioses[i].name);
+            int f = open(path, O_RDONLY | O_NOFOLLOW);
+            if (f < 0) continue;
+            if (biosMatches(f, 524288, psxBioses[i].md5)) {
+                if (matched++) puts_(out, ",");
+                putJSONString(out, psxBioses[i].name);
+            } else ++invalid;
+            close(f);
+        }
+        puts_(out, matched ? "],\"present\":true" : "],\"present\":false");
+        if (invalid) puts_(out, ",\"invalid\":true");
+        puts_(out, "}");
+    } else if (!strcmp(console->system, "gb")) {
+        puts_(out, ",\"bios\":{\"kind\":\"gb\",\"present\":false,\"files\":[]}");
+    } else {
+        int i = extraBiosIndex(console, NULL);
+        if (i < 0) return;
+        char path[512], info[192];
+        snprintf(path, sizeof path, ATV_SYSTEM_DIR "/%s", extraFirmware[i].name);
+        int f = open(path, O_RDONLY | O_NOFOLLOW);
+        int present = f >= 0 && biosMatches(f, extraFirmware[i].size, extraFirmware[i].md5);
+        snprintf(info, sizeof info, ",\"bios\":{\"kind\":\"%s\",\"present\":%s,\"invalid\":%s,\"files\":[",
+                 extraFirmware[i].kind, present ? "true" : "false", f >= 0 && !present ? "true" : "false");
+        if (f >= 0) close(f);
+        puts_(out, info);
+        if (present) putJSONString(out, extraFirmware[i].name);
+        puts_(out, "]}");
+    }
+}
+
 static void listConsoles(int fd) {
     Buf b = {0};
     puts_(&b, "[");
@@ -167,11 +280,20 @@ static void listConsoles(int fd) {
         DIR *d = opendir(dir);
         struct dirent *e;
         while (d && (e = readdir(d)) && n < 1024)
-            if (e->d_name[0] != '.' && takesExt(c, extOf(e->d_name))) names[n++] = strdup(e->d_name);
+            if (e->d_name[0] != '.') {
+                if (isPSX(c) && !strcasecmp(extOf(e->d_name), "psxset") && psxPlain(e->d_name)) {
+                    char group[768], game[256];
+                    snprintf(group, sizeof group, "%s/%s", dir, e->d_name);
+                    if (psxGroupGame(group, game)) names[n++] = strdup(e->d_name);
+                } else if (takesExt(c, extOf(e->d_name)) && !isNeoGeoBios(c, e->d_name) &&
+                           (!isPSX(c) || !psxHidden(dir, e->d_name))) names[n++] = strdup(e->d_name);
+            }
         if (d) closedir(d);
         qsort(names, n, sizeof *names, byName);
         for (int k = 0; k < n; k++) { if (k) puts_(&b, ","); putJSONString(&b, names[k]); free(names[k]); }
-        puts_(&b, "]}");
+        puts_(&b, "]");
+        putBiosStatus(&b, c);
+        puts_(&b, "}");
     }
     puts_(&b, "]");
     replyJSON(fd, "200 OK", b.s);
@@ -203,6 +325,7 @@ static int saveFile(Console *c, const char *name, const void *data, size_t len) 
 
 static uint16_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+#include "psx-zip.h"
 
 // Extracts the ROMs in a zip (stored or deflated entries) into the console's folder. With no console
 // given, the first ROM picks it. Appends the saved names to *saved; returns the console or NULL.
@@ -226,7 +349,7 @@ static Console *saveZip(Console *c, const uint8_t *z, size_t len, Buf *saved, co
         name = strrchr(full, '/') ? strrchr(full, '/') + 1 : full;
         p = next;
         Console *target = c ? c : consoleForExt(extOf(name));
-        if (!target || !takesExt(target, extOf(name)) || !safeName(name) || (flags & 1) || usize > MAX_UPLOAD) continue;
+        if (!target || keepsZip(target) || !takesExt(target, extOf(name)) || !safeName(name) || (flags & 1) || usize > MAX_UPLOAD) continue;
         if ((uint64_t)loc + 30 > len || le32(z + loc) != 0x04034b50) continue;
         size_t data = loc + 30 + le16(z + loc + 26) + le16(z + loc + 28);
         if ((uint64_t)data + csize > len) continue;
@@ -274,19 +397,44 @@ static void upload(int fd, const char *query, size_t clen, const char *body, siz
     param(query, "system", system, sizeof system);
     if (!param(query, "name", name, sizeof name) || !safeName(name)) return replyError(fd, "Bad file name");
     if (clen == 0) return replyError(fd, "That file is empty");
-    if (clen > MAX_UPLOAD) return replyError(fd, "Files over 64 MB can't be games for these consoles");
     Console *c = system[0] ? consoleNamed(system) : NULL;
     if (system[0] && !c) return replyError(fd, "Unknown console");
+    if (clen > (isPSX(c) ? MAX_PSX_UPLOAD : MAX_UPLOAD))
+        return replyError(fd, "File too large. For PlayStation discs, choose PlayStation first.");
     int zip = !strcasecmp(extOf(name), "zip");
+    // Keep auto-detection for existing zipped console ROMs. The BIOS has an unambiguous name.
+    if (!c && !strcasecmp(name, "neogeo.zip")) c = consoleNamed("neogeo");
+    if (!c && !strcasecmp(extOf(name), "bin") && consoleNamed("psx"))
+        return replyError(fd, "Choose PlayStation or Genesis explicitly for .bin files");
+    int keep = keepsZip(c);
+    int psxBios = isPSX(c) ? psxBiosIndex(name) : -1;
+    int extraBios = extraBiosIndex(c, name);
+    if (psxBios >= 0 && clen != 524288) return replyError(fd, "A PlayStation BIOS must be exactly 512 KiB");
+    if (extraBios >= 0 && clen != extraFirmware[extraBios].size) return replyError(fd, "BIOS file has the wrong size");
+    if (isPSX(c) && zip && (!psxPlain(name) || strlen(name) <= 4 || strlen(name) > 197))
+        return replyError(fd, "Use a plain file name for the PlayStation ZIP");
+    if (keep && !zip) return replyError(fd, "Neo Geo needs the original romset ZIP");
+    if (keep) strcpy(strrchr(name, '.'), ".zip"); // the core looks for a lowercase extension
+    int bios = isNeoGeoBios(c, name) || psxBios >= 0 || extraBios >= 0;
+    if (isNeoGeoBios(c, name)) strcpy(name, "neogeo.zip");
+    if (psxBios >= 0) strcpy(name, psxBioses[psxBios].name);
+    if (extraBios >= 0) strcpy(name, extraFirmware[extraBios].name);
     if (!zip) {
         if (!c) c = consoleForExt(extOf(name));
         if (!c) return replyError(fd, "Can't tell which console this is for. Pick the console and try again.");
-        if (!takesExt(c, extOf(name))) return replyError(fd, "That console can't play this kind of file");
+        int sidecar = isPSX(c) && !strcasecmp(extOf(name), "sbi");
+        if (psxBios < 0 && extraBios < 0 && !sidecar && !takesExt(c, extOf(name)))
+            return replyError(fd, "That console can't play this kind of file");
     }
     // stream the body to a temp file: the ATV2 has 256 MB of RAM
     char tmp[256], dir[256], path[512];
     snprintf(tmp, sizeof tmp, ATVGAME_ROM_DIR "/.upload-%d", getpid());
     mkdir(ATVGAME_ROM_DIR, 0755);
+    if (isPSX(c)) {
+        struct statfs disk;
+        if (statfs(ATVGAME_ROM_DIR, &disk) || (uint64_t)disk.f_bavail * disk.f_bsize < clen + 8ull * 1024 * 1024)
+            return replyError(fd, "Not enough free space for this PlayStation file");
+    }
     int f = open(tmp, O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (f < 0) return replyError(fd, "Couldn't save the file on the Apple TV");
     int ok = write(f, body, have) == (ssize_t)have;
@@ -301,7 +449,36 @@ static void upload(int fd, const char *query, size_t clen, const char *body, siz
     puts_(&saved, "[");
     const char *err = "Couldn't save the file on the Apple TV";
     if (!ok) c = NULL;
-    else if (zip) {
+    else if (psxBios >= 0 || extraBios >= 0) {
+        unsigned size = psxBios >= 0 ? 524288 : extraFirmware[extraBios].size;
+        const char *hash = psxBios >= 0 ? psxBioses[psxBios].md5 : extraFirmware[extraBios].md5;
+        if (!biosMatches(f, size, hash)) { err = "This BIOS checksum does not match the selected filename"; c = NULL; }
+        else {
+            mkdir("/var/mobile/Documents/retro", 0755);
+            mkdir(ATV_SYSTEM_DIR, 0755);
+            if (psxBios >= 0) mkdir(ATVPSX_BIOS_DIR, 0755);
+            snprintf(path, sizeof path, "%s/%s", psxBios >= 0 ? ATVPSX_BIOS_DIR : ATV_SYSTEM_DIR, name);
+            if (!rename(tmp, path)) putJSONString(&saved, name);
+            else c = NULL;
+        }
+    } else if (keep) {
+        uint8_t signature[4];
+        if (pread(f, signature, sizeof signature, 0) != sizeof signature ||
+            le32(signature) != 0x04034b50) {
+            err = "Expected a Neo Geo ZIP archive";
+            c = NULL;
+        } else if (ensureDir(c, dir, sizeof dir)) {
+            snprintf(path, sizeof path, "%s/%s", dir, name);
+            if (!rename(tmp, path)) putJSONString(&saved, name);
+            else c = NULL;
+        } else c = NULL;
+    } else if (zip && isPSX(c)) {
+        char group[216];
+        if (!ensureDir(c, dir, sizeof dir) || !psxImportZip(f, clen, dir, name, group, takesExt(c, "chd"))) {
+            c = NULL;
+            err = "Invalid PlayStation ZIP or insufficient space. Keep files flat and add one M3U for multiple discs.";
+        } else putJSONString(&saved, group);
+    } else if (zip) {
         void *z = mmap(NULL, clen, PROT_READ, MAP_PRIVATE, f, 0);
         c = z == MAP_FAILED ? NULL : saveZip(c, z, clen, &saved, &err);
         if (z != MAP_FAILED) munmap(z, clen);
@@ -317,6 +494,7 @@ static void upload(int fd, const char *query, size_t clen, const char *body, siz
     Buf b = {0};
     puts_(&b, "{\"system\":"); putJSONString(&b, c->system);
     puts_(&b, ",\"title\":"); putJSONString(&b, c->title);
+    if (bios) puts_(&b, ",\"bios\":true");
     puts_(&b, ",\"saved\":"); puts_(&b, saved.s); puts_(&b, "}");
     replyJSON(fd, "200 OK", b.s);
     free(b.s); free(saved.s);
@@ -329,10 +507,91 @@ static void removeGame(int fd, const char *query) {
     if (!param(query, "system", system, sizeof system) || !param(query, "name", name, sizeof name)) return replyError(fd, "Bad request");
     Console *c = consoleNamed(system);
     if (!c) return replyError(fd, "Unknown console");
-    if (!safeName(name) || !takesExt(c, extOf(name))) return replyError(fd, "Bad file name");
+    if (isPSX(c) && psxPlain(name) && !strcasecmp(extOf(name), "psxset")) {
+        char game[256];
+        snprintf(path, sizeof path, ATVGAME_ROM_DIR "/psx/%s", name);
+        if (!psxGroupGame(path, game)) return replyError(fd, "Disc set not found");
+        psxRemoveFiles(path);
+        if (!access(path, F_OK)) return replyError(fd, "Couldn't remove the disc set");
+        return replyJSON(fd, "200 OK", "{}");
+    }
+    if (!safeName(name) || !takesExt(c, extOf(name)) || isNeoGeoBios(c, name))
+        return replyError(fd, "Bad file name");
     snprintf(path, sizeof path, ATVGAME_ROM_DIR "/%s/%s", c->system, name);
     if (unlink(path) && errno != ENOENT) return replyError(fd, "Couldn't delete the game");
     replyJSON(fd, "200 OK", "{}");
+}
+
+#include "webpad.h"
+
+static char localPowerKey[ATVPOWER_KEY_LENGTH + 2];
+
+static bool powerOnLocalNetwork(int fd, const char *request) {
+    struct sockaddr_in local, peer;
+    socklen_t localLength = sizeof local, peerLength = sizeof peer;
+    char host[24], address[INET_ADDRSTRLEN], origin[32], expected[32];
+    if (getsockname(fd, (struct sockaddr *)&local, &localLength) || local.sin_family != AF_INET ||
+        getpeername(fd, (struct sockaddr *)&peer, &peerLength) || peer.sin_family != AF_INET ||
+        !inet_ntop(AF_INET, &local.sin_addr, address, sizeof address) ||
+        !webpadHeader(request, "Host", host, sizeof host) ||
+        !webpadHeader(request, "Origin", origin, sizeof origin)) return false;
+    char withPort[24];
+    snprintf(withPort, sizeof withPort, "%s:%d", address, PORT);
+    if (strcmp(host, address) && strcmp(host, withPort)) return false;
+    snprintf(expected, sizeof expected, "http://%s", host);
+    if (strcmp(origin, expected)) return false;
+
+    uint32_t localAddress = ntohl(local.sin_addr.s_addr);
+    if ((localAddress >> 24) != 10 && (localAddress >> 24) != 127 &&
+        (localAddress >> 20) != 0xac1 && (localAddress >> 16) != 0xc0a8) return false;
+    struct ifaddrs *interfaces;
+    if (getifaddrs(&interfaces)) return false;
+    bool sameSubnet = false;
+    for (struct ifaddrs *it = interfaces; it; it = it->ifa_next) {
+        if (!it->ifa_addr || !it->ifa_netmask || it->ifa_addr->sa_family != AF_INET) continue;
+        const struct sockaddr_in *address = (const struct sockaddr_in *)it->ifa_addr;
+        const struct sockaddr_in *netmask = (const struct sockaddr_in *)it->ifa_netmask;
+        if (address->sin_addr.s_addr == local.sin_addr.s_addr && netmask->sin_addr.s_addr &&
+            !((peer.sin_addr.s_addr ^ local.sin_addr.s_addr) & netmask->sin_addr.s_addr)) {
+            sameSubnet = true;
+            break;
+        }
+    }
+    freeifaddrs(interfaces);
+    return sameSubnet;
+}
+
+static void powerRequest(int fd, const char *request, const char *query) {
+    char action[16];
+    if (!param(query, "action", action, sizeof action) || !powerActionValid(action))
+        return replyError(fd, "Unknown power action");
+    if (!powerOnLocalNetwork(fd, request))
+        return replyJSON(fd, "403 Forbidden", "{\"error\":\"Open Remote using the Apple TV's local IP address\"}");
+    if (!localPowerKey[0])
+        return replyJSON(fd, "503 Service Unavailable", "{\"error\":\"Power is not enabled on this Apple TV\"}");
+
+    int input[2];
+    if (pipe(input)) return replyJSON(fd, "503 Service Unavailable", "{\"error\":\"Power helper unavailable\"}");
+    signal(SIGCHLD, SIG_DFL);
+    pid_t child = fork();
+    if (child == 0) {
+        close(input[1]);
+        close(fd);
+        if (input[0] != STDIN_FILENO) {
+            if (dup2(input[0], STDIN_FILENO) < 0) _exit(POWER_UNAVAILABLE);
+            close(input[0]);
+        }
+        execl(ATVPOWER_PROGRAM, ATVPOWER_PROGRAM, action, (char *)NULL);
+        _exit(POWER_UNAVAILABLE);
+    }
+    close(input[0]);
+    if (child > 0) (void)write(input[1], localPowerKey, ATVPOWER_KEY_LENGTH + 1);
+    close(input[1]);
+    int status;
+    if (child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status)) {
+        if (WEXITSTATUS(status) == POWER_ACCEPTED) return replyJSON(fd, "202 Accepted", "{}");
+    }
+    replyJSON(fd, "503 Service Unavailable", "{\"error\":\"Power action unavailable\"}");
 }
 
 static void serve(int fd) {
@@ -355,18 +614,28 @@ static void serve(int fd) {
     if (query) *query++ = 0;
     char *cl = strcasestr(req, "\r\nContent-Length:");
     size_t clen = cl ? strtoul(cl + 17, NULL, 10) : 0;
-    loadConsoles();
-
     if (!strcmp(method, "POST") && !strcasestr(req, "\r\nX-ATV:")) {
         reply(fd, "403 Forbidden", "text/plain", "missing X-ATV header", 20);
     } else if (!strcmp(method, "GET") && !strcmp(target, "/")) {
         replyFile(fd, PAGE_DIR "index.html", "text/html; charset=utf-8");
     } else if (!strcmp(method, "GET") && !strcmp(target, "/remote")) {
         replyFile(fd, PAGE_DIR "remote.html", "text/html; charset=utf-8");
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/remote/manifest.webmanifest")) {
+        replyFile(fd, PAGE_DIR "gamepad.webmanifest", "application/manifest+json");
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/remote/icon-192.png")) {
+        replyFile(fd, PAGE_DIR "gamepad-icon-192.png", "image/png");
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/remote/icon-512.png")) {
+        replyFile(fd, PAGE_DIR "gamepad-icon-512.png", "image/png");
+    } else if (!strcmp(method, "GET") && !strcmp(target, WEBPAD_SOCKET)) {
+        webpadServe(fd, req, query);
+    } else if (!strcmp(method, "GET") && !strcmp(target, "/api/gamepad/slots")) {
+        webpadSlots(fd);
     } else if (!strcmp(method, "POST") && !strcmp(target, "/api/press")) {
         char button[16];
         if (!param(query, "button", button, sizeof button) || atvremote_press(button)) replyError(fd, "Unknown button");
         else replyJSON(fd, "200 OK", "{}");
+    } else if (!strcmp(method, "POST") && !strcmp(target, "/api/power")) {
+        powerRequest(fd, req, query);
     } else if (!strcmp(method, "POST") && !strcmp(target, "/api/close")) {
         atvremote_close_active();
         replyJSON(fd, "200 OK", "{}");
@@ -376,11 +645,14 @@ static void serve(int fd) {
         if (system("/usr/bin/atvopen --screenshot >/dev/null")) reply(fd, "503 Service Unavailable", "text/plain", "no screenshot", 13);
         else replyFile(fd, ATVSHOT_FILE, "image/png");
     } else if (!strcmp(method, "GET") && !strcmp(target, "/api/consoles")) {
+        loadConsoles();
         listConsoles(fd);
     } else if (!strcmp(method, "POST") && !strcmp(target, "/api/upload")) {
+        loadConsoles();
         size_t have = n - (end + 4 - req);
         upload(fd, query, clen, end + 4, have > clen ? clen : have);
     } else if (!strcmp(method, "POST") && !strcmp(target, "/api/delete")) {
+        loadConsoles();
         removeGame(fd, query);
     } else {
         reply(fd, "404 Not Found", "text/plain", "not found", 9);
@@ -437,7 +709,10 @@ int main(int argc, char **argv) {
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT), .sin_addr.s_addr = htonl(INADDR_ANY) };
     if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 16)) { perror("atvromsd: listen"); return 1; }
-    if (setgid(MOBILE_UID) || setuid(MOBILE_UID)) { perror("atvromsd: setuid"); return 1; }  // only port 80 needed root
+    // Load the root helper credential once. The browser never receives or provides it.
+    if (powerReadKey(localPowerKey)) localPowerKey[ATVPOWER_KEY_LENGTH] = '\n';
+    else localPowerKey[0] = '\0';
+    if (setgid(MOBILE_UID) || setuid(MOBILE_UID)) { perror("atvromsd: setuid"); return 1; }
     fprintf(stderr, "atvromsd: listening on port %d\n", PORT);
     for (;;) {
         int fd = accept(s, NULL, NULL);

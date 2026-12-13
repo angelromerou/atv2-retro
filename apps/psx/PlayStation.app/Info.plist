@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>Retro</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.atvdev.psx</string>
+	<key>CFBundleName</key>
+	<string>PlayStation</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleVersion</key>
+	<string>1.0</string>
+	<key>RetroColor</key>
+	<string>#4d5a74</string>
+	<key>RetroCore</key>
+	<string>pcsx_rearmed</string>
+	<key>RetroExtensions</key>
+	<array>
+		<string>cue</string>
+		<string>bin</string>
+		<string>iso</string>
+		<string>pbp</string>
+		<string>m3u</string>
+		<string>exe</string>
+	</array>
+	<key>RetroSystem</key>
+	<string>psx</string>
+	<key>RetroTitle</key>
+	<string>PlayStation</string>
+	<key>UIInterfaceOrientation</key>
+	<string>UIInterfaceOrientationLandscapeRight</string>
+	<key>UIStatusBarHidden</key>
+	<true/>
+</dict>
+</plist>

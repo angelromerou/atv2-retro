@@ -56,9 +56,13 @@ typedef struct {
     uint16_t cid;      // 0 = free slot
     bool sony;         // DualShock 4 / DualSense button order
     uint32_t buttons;  // bit n = ATVPAD button n held
+    uint32_t stick_directions;
     bool seen_report;  // first report only sets the baseline (the PS press that woke the pad isn't a press)
     bool have_descriptor;
     uint32_t connected_ms;
+    int16_t axes[ATVPAD_AXIS_END - ATVPAD_AXIS_LX];
+    pid_t axes_target;
+    uint32_t axes_check;
 } pad_t;
 
 static pad_t pads[ATVPAD_MAX_PLAYERS];
@@ -117,6 +121,31 @@ static uint32_t axis_bits(int32_t value, int32_t logical_min, int size, bool ver
     return 0;
 }
 
+static int16_t analog_value(int32_t value, int32_t minimum, int32_t maximum, int size, bool trigger) {
+    if (size < 4 || size > 16) return 0;
+    if (maximum <= minimum || (minimum >= 0 && maximum < 0))
+        maximum = minimum < 0 ? (1 << (size - 1)) - 1 : (1 << size) - 1;
+    if (value < minimum) value = minimum;
+    if (value > maximum) value = maximum;
+    double ratio = ((double)value - minimum) / ((double)maximum - minimum);
+    if (trigger) return (int16_t)(ratio * 32767);
+    double scaled = ratio * 2 - 1;
+    return scaled > -.06 && scaled < .06 ? 0 : (int16_t)(scaled * 32767);
+}
+
+static void send_axes(int player, const int16_t *value, bool refresh) {
+    pad_t *pad = &pads[player];
+    if (!pad->axes_target) return;
+    struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = htons(ATVREMOTE_PORT),
+                                   .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    for (unsigned i = 0; i < sizeof pad->axes / sizeof *pad->axes; ++i) {
+        if (!refresh && pad->axes[i] == value[i]) continue;
+        uint32_t event[] = {ATVPAD_PAGE + player, ATVPAD_AXIS_LX + i, 32768 + value[i]};
+        sendto(udp_sock, event, sizeof event, 0, (struct sockaddr *)&address, sizeof address);
+        pad->axes[i] = value[i];
+    }
+}
+
 // Hat switch (0 = north, clockwise in 8 steps; anything else = centered) -> d-pad bits.
 static uint32_t hat_bits(int32_t value, int32_t logical_min) {
     static const uint32_t dirs[8] = {
@@ -165,26 +194,60 @@ static void set_buttons(int player, uint32_t buttons) {
 
 static void handle_report(int player, const uint8_t *report, uint16_t len) {
     if (len < 2 || report[0] != 0xa1) return;  // DATA | Input
-    const uint8_t *map = pads[player].sony ? sony_map : generic_map;
+    pad_t *pad = &pads[player];
+    const uint8_t *map = pad->sony ? sony_map : generic_map;
     btstack_hid_parser_t parser;
     btstack_hid_parser_init(&parser, hid_descriptor_storage_get_descriptor_data(pads[player].cid),
                             hid_descriptor_storage_get_descriptor_len(pads[player].cid), HID_REPORT_TYPE_INPUT,
                             report + 1, len - 1);
     uint32_t buttons = 0;
+    int16_t axes[ATVPAD_AXIS_END - ATVPAD_AXIS_LX];
+    memcpy(axes, pad->axes, sizeof axes);
+    bool refresh = false;
+    uint32_t now = btstack_run_loop_get_time_ms();
+    if (!pad->axes_check || now - pad->axes_check >= 100) {
+        int flags;
+        pid_t target = atvremote_active_app(&flags);
+        if (!(flags & ATVREMOTE_WANTS_AXES)) target = 0;
+        refresh = target != pad->axes_target;
+        if (refresh) pad->stick_directions = 0;
+        pad->axes_target = target;
+        pad->axes_check = now;
+    }
     while (btstack_hid_parser_has_more(&parser)) {
         uint16_t page, usage; int32_t value;
         btstack_hid_parser_get_field(&parser, &page, &usage, &value);
         int32_t lmin = parser.descriptor_usage_item.global_logical_minimum;
         int size = parser.descriptor_usage_item.size;
         if (page == 0x09 && value && usage < sizeof sony_map) buttons |= BIT(map[usage]);
-        else if (page == 0x01 && (usage == 0x30 || usage == 0x31))  // left stick: X, Y
-            buttons |= axis_bits(value, lmin, size, usage == 0x31, ATVPAD_UP);
+        else if (page == 0x01 && (usage == 0x30 || usage == 0x31)) { // left stick: X, Y
+            axes[usage - 0x30] = analog_value(value, lmin, parser.usage_iterator.global_logical_maximum, size, false);
+        }
         else if (page == 0x01 && (usage == 0x32 || usage == 0x35))  // right stick: Z, Rz (Rx/Ry are Sony's analog triggers)
             buttons |= axis_bits(value, lmin, size, usage == 0x35, ATVPAD_RS_UP);
         else if (page == 0x01 && usage == 0x39) buttons |= hat_bits(value, lmin);
+        if (page == 0x01 && usage >= 0x32 && usage <= 0x35) {
+            // Sony uses Rx/Ry for triggers and Z/Rz for right stick. Other HID pads
+            // retain the established Z/Rz right-stick convention when those axes exist.
+            static const unsigned index[] = {2, 4, 5, 3};
+            unsigned i = index[usage - 0x32];
+            if (i < 4 || pad->sony)
+                axes[i] = analog_value(value, lmin, parser.usage_iterator.global_logical_maximum, size, i >= 4);
+        }
+    }
+    if (!pad->axes_target) {
+        pad->stick_directions = atvpad_stick_directions(axes[0], axes[1], pad->stick_directions);
+        buttons |= pad->stick_directions;
     }
     buttons &= ~BIT(0);
-    if (!pads[player].seen_report) { pads[player].seen_report = true; pads[player].buttons = buttons; return; }
+    if (!pad->seen_report) {
+        pad->seen_report = true;
+        pad->buttons = buttons;
+        if (!pad->axes_target) memcpy(pad->axes, axes, sizeof axes);
+        return;
+    }
+    send_axes(player, axes, refresh);
+    memcpy(pad->axes, axes, sizeof axes);
     set_buttons(player, buttons);
 }
 
@@ -195,6 +258,8 @@ static int player_for_cid(uint16_t cid) {
 
 static void release_pad(int p) {
     set_buttons(p, 0);  // release anything held
+    int16_t neutral[ATVPAD_AXIS_END - ATVPAD_AXIS_LX] = {0};
+    send_axes(p, neutral, false);
     pads[p].cid = 0;
     logf_ts("player %d disconnected\n", p + 1);
     write_status();
@@ -396,6 +461,9 @@ static void bt_power_on(void) {
 }
 
 static void selftest(void) {
+    assert(analog_value(0, 0, 255, 8, false) == -32767);
+    assert(analog_value(128, 0, 255, 8, false) == 0);
+    assert(analog_value(255, 0, 255, 8, true) == 32767);
     assert(axis_bits(128, 0, 8, false, ATVPAD_UP) == 0);
     assert(axis_bits(0, 0, 8, false, ATVPAD_UP) == BIT(ATVPAD_LEFT));
     assert(axis_bits(255, 0, 8, true, ATVPAD_UP) == BIT(ATVPAD_DOWN));

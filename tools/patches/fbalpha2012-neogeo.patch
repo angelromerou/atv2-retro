@@ -1,0 +1,143 @@
+diff --git a/src/burner/libretro/libretro.cpp b/src/burner/libretro/libretro.cpp
+index 70f1903..0f98760 100755
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -1134,7 +1134,7 @@ static int find_rom_by_name(char *name, const ZipEntry *list, unsigned elems)
+ 	unsigned i = 0;
+ 	for (i = 0; i < elems; i++)
+    {
+-      if(!strcmp(list[i].szName, name)) 
++      if (list[i].szName && name && !strcmp(list[i].szName, name))
+          return i; 
+    }
+ 
+@@ -1272,8 +1272,12 @@ static bool open_archive()
+         log_cb(RETRO_LOG_INFO, "[FBA] Parsing archive %s.\n", g_find_list_path[z].c_str());
+ 
+ 		ZipEntry *list = NULL;
+-		int count;
+-		ZipGetList(&list, &count);
++		int count = 0;
++		if (ZipGetList(&list, &count) != 0) {
++			log_cb(RETRO_LOG_ERROR, "[FBA] Could not read archive directory: %s\n", g_find_list_path[z].c_str());
++			ZipClose();
++			return false;
++		}
+ 
+ 		// Try to map the ROMs FBA wants to ROMs we find inside our pretty archives ...
+ 		for (unsigned i = 0; i < g_rom_count; i++)
+@@ -1403,6 +1407,8 @@ void retro_init()
+       log_cb = log_dummy;
+ 
+    BurnLibInit();
++   allow_neogeo_mode = true;
++   available_mvs_bios = available_aes_bios = available_uni_bios = NULL;
+ 
+    frameskip_type             = 0;
+    frameskip_threshold        = 0;
+@@ -1431,8 +1437,10 @@ void retro_deinit()
+    }
+    driver_inited = false;
+    BurnLibExit();
+-   if (g_fba_frame)
+-      free(g_fba_frame);
++   free(g_fba_frame);
++   g_fba_frame = NULL;
++   free(GameInp);
++   GameInp = NULL;
+ }
+ 
+ void retro_reset()
+@@ -2825,9 +2833,10 @@ static INT32 GameInpInit(void)
+ 
+ 	// Allocate space for all the inputs
+ 	INT32 nSize = (nGameInpCount + nMaxMacro) * sizeof(struct GameInp);
+-	GameInp     = (struct GameInp*)malloc(nSize);
+-	if (GameInp == NULL)
++	struct GameInp *inputs = (struct GameInp*)realloc(GameInp, nSize);
++	if (inputs == NULL)
+ 		return 1;
++	GameInp = inputs;
+ 	memset(GameInp, 0, nSize);
+ 
+ 	GameInpBlank(1);
+@@ -2864,7 +2873,10 @@ static bool init_input(void)
+       }
+    }
+ 
+-   GameInpInit();
++   if (GameInpInit() != 0) {
++      log_cb(RETRO_LOG_ERROR, "[FBA] Controller state allocation failed.\n");
++      return false;
++   }
+    GameInpDefault();
+ 
+    // Update core option for diagnostic input
+@@ -2874,7 +2886,7 @@ static bool init_input(void)
+    // The list of normal and macro input_descriptors are filled, we can assign all the input_descriptors to retroarch
+    set_input_descriptors();
+ 
+-   return 0;
++   return true;
+ }
+ 
+ 
+@@ -2889,11 +2901,16 @@ static bool fba_init(unsigned driver, const char *game_zip_name)
+    nFMInterpolation = 3;
+    nInterpolation = 1;
+ 
+-   init_input();
++   if (!init_input())
++      return false;
+ 
+    InpDIPSWInit();
+ 
+-   BurnDrvInit();
++   if (BurnDrvInit() != 0) {
++      log_cb(RETRO_LOG_ERROR, "[FBA] Neo Geo driver initialization failed (ROM/BIOS read or allocation).\n");
++      BurnDrvExit();
++      return false;
++   }
+ 
+    char input_fs[1024];
+    snprintf(input_fs, sizeof(input_fs), "%s%c%s.fs", g_save_dir, slash, BurnDrvGetTextA(DRV_NAME));
+@@ -3048,7 +3065,11 @@ bool retro_load_game(const struct retro_game_info *info)
+ 
+       BurnDrvGetFullSize(&width, &height);
+ 
+-      g_fba_frame    = (uint16_t*)malloc(width * height * sizeof(uint16_t));
++      g_fba_frame = (uint16_t*)malloc(width * height * sizeof(uint16_t));
++      if (!g_fba_frame) {
++         log_cb(RETRO_LOG_ERROR, "[FBA] Frame buffer allocation failed.\n");
++         goto error;
++      }
+ 
+       return true;
+    }
+diff --git a/src/burner/zipfn.cpp b/src/burner/zipfn.cpp
+index edc4393..e4d4c84 100644
+--- a/src/burner/zipfn.cpp
++++ b/src/burner/zipfn.cpp
+@@ -94,11 +94,11 @@ INT32 ZipGetList(struct ZipEntry** pList, INT32* pnListCount)
+ 
+ 		// Make an array of File Entries
+ 		struct ZipEntry* List = (struct ZipEntry *)malloc(nListLen * sizeof(struct ZipEntry));
+-		if (List == NULL) { unzClose(Zip); return 1; }
++		if (List == NULL) { ZipClose(); return 1; }
+ 		memset(List, 0, nListLen * sizeof(struct ZipEntry));
+ 
+ 		INT32 nRet = unzGoToFirstFile(Zip);
+-		if (nRet != UNZ_OK) { unzClose(Zip); return 1; }
++		if (nRet != UNZ_OK) { free(List); ZipClose(); return 1; }
+ 
+ 		// Step through all of the files, until we get to the end
+ 		INT32 nNextRet = 0;
+@@ -118,7 +118,7 @@ INT32 ZipGetList(struct ZipEntry** pList, INT32* pnListCount)
+ 			if (szName == NULL) continue;
+ 
+ 			nRet = unzGetCurrentFileInfo(Zip, &FileInfo, szName, FileInfo.size_filename + 1, NULL, 0, NULL, 0);
+-			if (nRet != UNZ_OK) continue;
++			if (nRet != UNZ_OK) { free(szName); continue; }
+ 
+ 			List[nCurrFile].szName = szName;
+ 			List[nCurrFile].nLen = FileInfo.uncompressed_size;

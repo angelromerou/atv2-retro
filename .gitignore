@@ -15,6 +15,10 @@ atvpad/atvpadd
 atvroms/atvromsd
 apps/consoles/*.app/Retro
 apps/consoles/*.app/core.dylib
+apps/neogeo/NeoGeo.app/Retro
+apps/neogeo/NeoGeo.app/core.dylib
+apps/psx/PlayStation.app/Retro
+apps/psx/PlayStation.app/core.dylib
 apps/controllers/Controllers.app/Controllers
 apps/doom/Doom.app/Doom
 apps/template/Hello.app/Hello

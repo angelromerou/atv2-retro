@@ -2,10 +2,11 @@
 Info.plist of each console app. Run on Windows (needs Pillow): python tools/make-menu.py
 
 Each app gets <App>.app/ATVMenu/{<key>.appliance, <key with . -> _>@720.png}, and the consoles in
-SHELF_LOGOS also a top-shelf logo (they sit in the top row; the rest go in the grid). tools/deploy.sh copies
+SHELF_LOGOS also shelf artwork, shown on the Home top shelf for entries in TOP_ROW. tools/deploy.sh copies
 those into AppleTV.app, where the ATVLaunch tweak turns them into menu items (see atvlaunch/Tweak.m).
 Console apps are Retro (apps/retro) + one libretro core; tools/build-consoles.sh fills in the binaries.
 """
+import argparse
 import math
 import os
 import plistlib
@@ -32,17 +33,32 @@ APPS = [
 ]
 
 # consoles whose logo (a Wikimedia Commons render in downloads/logos/<kind>.png) fills the top shelf
-SHELF_LOGOS = ("nes", "snes", "md", "gb", "gba")
+TOP_ROW = ("nes", "snes", "md", "gb", "gba")
+ADDON_LOGOS = ("neogeo", "psx")
+SHELF_LOGOS = TOP_ROW + ADDON_LOGOS
 SHELF_SIZE = (1280, 378)  # the shelf's frame; the logo control is stretched to it
 
+NEOGEO = ("Neo Geo", "apps/neogeo/NeoGeo.app", "com.atvdev.neogeo", (36, 98, 105), "neogeo", 5.6,
+          dict(core="fbalpha2012_neogeo", system="neogeo", title="Neo Geo MVS / AES", exts=["zip"]))
+PSX = ("PlayStation", "apps/psx/PlayStation.app", "com.atvdev.psx", (77, 90, 116), "psx", 5.7,
+       dict(core="pcsx_rearmed", system="psx", title="PlayStation", exts=["cue", "bin", "iso", "pbp", "m3u", "exe"]))
 
 SAVER_SIZE = (1584, 1188)  # the stock screensaver photos' size (AppleTV.app/DefaultNaturePhotos)
 
 
 def logo_on_floor(kind, size, floor, scale=1):
     """The console's logo standing on a floor at y = floor, with a fading reflection, on a transparent canvas."""
-    logo = Image.open(os.path.join(ROOT, "downloads", "logos", kind + ".png")).convert("RGBA")
-    logo = logo.crop(logo.getbbox())
+    source = os.path.join(ROOT, "downloads", "logos", kind + ".png")
+    if kind in ADDON_LOGOS and not os.path.exists(source):
+        logo = Image.new("RGBA", (188 * S, 108 * S), (42, 48, 62, 0))
+        logo.putalpha(glyph(kind, *logo.size))
+    else:
+        with Image.open(source) as image:
+            logo = image.convert("RGBA")
+    bounds = logo.getchannel("A").getbbox()
+    if bounds is None:
+        raise ValueError(f"{source} is fully transparent")
+    logo = logo.crop(bounds)
     w, h = logo.size
     k = scale * min(math.sqrt(50000 / (w * h)), 600 / w, 140 / h)  # similar ink for wide and tall logos
     logo = logo.resize((round(w * k), round(h * k)), Image.LANCZOS)
@@ -139,6 +155,28 @@ def glyph(kind, W, H):
         for i in range(3):
             circle(d, cx + (14 + i * 12) * S, cy + (6 - i * 5) * S, 5.5 * S)
         d.rounded_rectangle((cx - 6 * S, cy - 14 * S, cx + 6 * S, cy - 9 * S), radius=2.5 * S, fill=0)  # start
+    elif kind == "neogeo":
+        # Arcade stick and a sloping row of four buttons. Fits the lower appliance grid.
+        d.rounded_rectangle((cx - 59*S, cy - 5*S, cx + 59*S, cy + 29*S), radius=8*S, fill=255)
+        d.line((cx - 30*S, cy + 2*S, cx - 30*S, cy - 23*S), fill=255, width=7*S)
+        circle(d, cx - 30*S, cy - 24*S, 12*S, fill=255)
+        for i in range(4):
+            circle(d, cx + (4 + 13*i)*S, cy + (14 - i*3)*S, 4.5*S)
+    elif kind == "psx":  # original PlayStation pad, with two grips and the four-button diamond
+        d.rounded_rectangle((cx - 49*S, cy - 19*S, cx + 49*S, cy + 14*S), radius=13*S, fill=255)
+        for side in (-1, 1):
+            x = cx + side * 36*S
+            circle(d, x, cy - 1*S, 23*S, fill=255)
+            d.polygon([(x - 22*S, cy), (x + 22*S, cy),
+                       (x + 15*S, cy + 17*S), (x + side*8*S + 15*S, cy + 31*S),
+                       (x + side*8*S - 15*S, cy + 31*S), (x - 15*S, cy + 17*S)], fill=255)
+            circle(d, x + side*8*S, cy + 30*S, 15*S, fill=255)
+        holes_dpad(d, cx - 36*S, cy - 3*S, 11*S)
+        for ox, oy in ((-10, 0), (0, -10), (10, 0), (0, 10)):
+            circle(d, cx + (36 + ox)*S, cy + (oy - 3)*S, 4.4*S)
+        for ox in (-9, 9):
+            d.rounded_rectangle((cx + (ox - 5)*S, cy + 3*S, cx + (ox + 5)*S, cy + 7*S),
+                                radius=2*S, fill=0)
     elif kind == "doom":  # bold title text
         font = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 46 * S)
         box = d.textbbox((0, 0), "DOOM", font=font)
@@ -170,16 +208,25 @@ def icon(rgb, kind, path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    separate = parser.add_mutually_exclusive_group()
+    separate.add_argument("--neogeo", action="store_true", help="generate only the separate Neo Geo app")
+    separate.add_argument("--psx", action="store_true", help="generate only the separate PlayStation app")
+    parser.add_argument("--psx-chd", action="store_true", help="advertise CHD for a CHD-enabled PlayStation core")
+    args = parser.parse_args()
     saver = os.path.join(ROOT, "build", "screensaver")  # tools/install-system.sh puts these in place of the stock photos
     os.makedirs(saver, exist_ok=True)
-    for name, bundle, bundle_id, rgb, kind, order, console in APPS:
+    apps = [NEOGEO] if args.neogeo else [PSX] if args.psx else APPS
+    for name, bundle, bundle_id, rgb, kind, order, console in apps:
         bundle = os.path.join(ROOT, bundle)
         menu = os.path.join(bundle, "ATVMenu")
         os.makedirs(menu, exist_ok=True)
         key = "com.atvdev.appliance." + bundle_id.split(".")[-1]
         shelf = {}
         if kind in SHELF_LOGOS:
-            shelf = {"ATVDEVTopRow": True, "ATVDEVShelfImage": key.replace(".", "_") + "_shelf.png"}
+            shelf = {"ATVDEVShelfImage": key.replace(".", "_") + "_shelf.png"}
+            if kind in TOP_ROW:
+                shelf["ATVDEVTopRow"] = True
             shelf_logo(kind, os.path.join(menu, shelf["ATVDEVShelfImage"]))
             saver_photo(kind, rgb, os.path.join(saver, kind + ".jpg"))
         plistlib.dump({
@@ -207,7 +254,7 @@ def main():
                 "RetroCore": console["core"],         # core.dylib in the bundle is built from this core
                 "RetroSystem": console["system"],     # ROM folder under /var/mobile/Media/ROMs
                 "RetroTitle": console["title"],
-                "RetroExtensions": console["exts"],
+                "RetroExtensions": console["exts"] + (["chd"] if kind == "psx" and args.psx_chd else []),
                 "RetroColor": "#%02x%02x%02x" % rgb,
             }, open(os.path.join(bundle, "Info.plist"), "wb"))
         print("menu item:", name)

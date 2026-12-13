@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>Retro</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.atvdev.neogeo</string>
+	<key>CFBundleName</key>
+	<string>Neo Geo</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleVersion</key>
+	<string>1.0</string>
+	<key>RetroColor</key>
+	<string>#246269</string>
+	<key>RetroCore</key>
+	<string>fbalpha2012_neogeo</string>
+	<key>RetroExtensions</key>
+	<array>
+		<string>zip</string>
+	</array>
+	<key>RetroSystem</key>
+	<string>neogeo</string>
+	<key>RetroTitle</key>
+	<string>Neo Geo MVS / AES</string>
+	<key>UIInterfaceOrientation</key>
+	<string>UIInterfaceOrientationLandscapeRight</string>
+	<key>UIStatusBarHidden</key>
+	<true/>
+</dict>
+</plist>

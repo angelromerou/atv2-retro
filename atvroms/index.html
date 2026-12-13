@@ -34,6 +34,12 @@
   .console { background: var(--card); border-radius: 12px; padding: 14px 16px; margin-top: 10px; }
   .console h3 { margin: 0; font-size: 16px; display: flex; justify-content: space-between; }
   .console h3 span { color: var(--dim); font-weight: 400; }
+  .firmware { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; padding: 10px 12px; border-radius: 9px; background: #14191f; font-size: 14px; }
+  .firmware strong { color: #ff9a94; }
+  .firmware[data-ready="true"] strong { color: #82e0a1; }
+  .firmware[data-ready="optional"] strong { color: #b6d2ff; }
+  .firmware small { display: block; color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; }
+  .firmware button { flex: none; background: var(--card); border: 1px solid #49566b; color: var(--text); border-radius: 8px; padding: 7px 10px; font: inherit; cursor: pointer; }
   .console li { color: var(--dim); padding: 4px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); }
   .console li:first-child { border-top: 0; }
   .console li span { overflow-wrap: anywhere; }
@@ -47,7 +53,7 @@
 <body>
 <main>
   <h1>Add games <a href="/remote">Remote</a></h1>
-  <p>Drop ROM files here and they appear on the Apple TV. Zipped ROMs are unpacked for you. Reopen a console on the TV to see your changes.</p>
+  <p>Drop ROM files here and reopen the console on the Apple TV to see your changes.</p>
 
   <div class="chips" id="consoles" role="group" aria-label="Console"></div>
 
@@ -80,18 +86,43 @@ function load() {
       chips.appendChild(b);
     });
     var c = list.filter(function (c) { return c.system === chosen; })[0];
-    $('hint').textContent = c ? 'Files go to ' + c.title + ' (' + c.exts.map(function (x) { return '.' + x; }).join(' ') + ' or .zip)'
+    $('hint').textContent = chosen === 'neogeo' ? 'Upload original game ZIPs and neogeo.zip. Keep their romset names.'
+                            : chosen === 'psx' ? 'Add disc files or a flat ZIP. Include an M3U for a multidisc ZIP.'
+                            : c ? 'Files go to ' + c.title + ' (' + c.exts.map(function (x) { return '.' + x; }).join(' ') + ' or .zip)'
                               : 'The console is picked from the file type';
     var lib = $('library'); lib.innerHTML = '';
     list.forEach(function (c) {
       var box = el('div', 'console'), h = el('h3', '', c.title), ul = el('ul');
       h.appendChild(el('span', '', c.games.length + (c.games.length === 1 ? ' game' : ' games')));
       box.appendChild(h);
+      if (c.bios) {
+        var firmware = el('div', 'firmware'), text = el('div'), picker = el('input'), upload = el('button', '', 'Choose BIOS');
+        var kind = c.bios.kind;
+        firmware.dataset.ready = c.bios.present ? 'true' : kind && !c.bios.invalid ? 'optional' : 'false';
+        var state = c.bios.present ? '✓ BIOS ready' : c.bios.invalid ? '● BIOS not recognized' :
+          kind === 'gb' ? 'Boot ROM optional' : kind === 'gba' ? 'Built-in BIOS active' :
+          kind === 'fds' ? 'Disk System BIOS missing' : '● BIOS missing';
+        var detail = c.bios.present ? c.bios.files.join(', ') : c.bios.required ? 'Required: neogeo.zip' :
+          kind === 'gb' ? 'Game Boy and Game Boy Color cartridges boot directly.' :
+          kind === 'gba' ? 'Cartridges work with gpSP’s built-in firmware. gba_bios.bin is optional.' :
+          kind === 'fds' ? 'NES cartridges need no BIOS. disksys.rom is required for Famicom Disk System games.' :
+          'HLE available · For better compatibility, add scph5501.bin or a matching regional BIOS.';
+        text.appendChild(el('strong', '', state));
+        text.appendChild(el('small', '', detail));
+        picker.type = 'file'; picker.hidden = true; picker.multiple = !c.bios.required;
+        picker.accept = c.bios.required ? '.zip' : kind === 'fds' ? '.rom' : '.bin';
+        picker.onchange = function () { add(this.files, c.system); this.value = ''; };
+        upload.type = 'button'; upload.setAttribute('aria-label', 'Choose BIOS for ' + c.title);
+        upload.onclick = function () { picker.click(); };
+        firmware.appendChild(text);
+        if (kind !== 'gb') { firmware.appendChild(upload); firmware.appendChild(picker); }
+        box.appendChild(firmware);
+      }
       c.games.forEach(function (g) {
         var li = el('li', fresh[c.system + '/' + g] ? 'new' : ''), del = el('button', '', 'Delete');
         del.type = 'button'; del.setAttribute('aria-label', 'Delete ' + g);
         del.onclick = function () { remove(c, g, del); };
-        li.appendChild(el('span', '', g)); li.appendChild(del); ul.appendChild(li);
+        li.appendChild(el('span', '', c.system === 'psx' ? g.replace(/\.psxset$/, '') : g)); li.appendChild(del); ul.appendChild(li);
       });
       box.appendChild(ul); lib.appendChild(box);
     });
@@ -107,13 +138,13 @@ function remove(c, game, button) {
     .catch(function () { alert('Lost the connection to the Apple TV'); load(); });
 }
 
-function add(files) {
+function add(files, system) {
   Array.prototype.forEach.call(files, function (f) {
     var li = el('li'), row = el('div', 'row'), status = el('span', 'status', 'Waiting'), bar = el('progress');
     bar.max = 1; bar.value = 0;
     row.appendChild(el('span', 'name', f.name)); row.appendChild(status);
     li.appendChild(row); li.appendChild(bar); $('queue').appendChild(li);
-    queue.push({ file: f, system: chosen, li: li, status: status, bar: bar });
+    queue.push({ file: f, system: system || chosen, li: li, status: status, bar: bar });
   });
   next();
 }
@@ -130,7 +161,7 @@ function next() {
     job.bar.remove();
     if (r.saved) {
       job.li.className = 'ok';
-      job.status.textContent = r.saved.length > 1 ? r.saved.length + ' games added to ' + r.title : 'Added to ' + r.title;
+      job.status.textContent = r.bios ? 'BIOS saved for ' + r.title : r.saved.length > 1 ? r.saved.length + ' games added to ' + r.title : 'Added to ' + r.title;
       r.saved.forEach(function (g) { fresh[r.system + '/' + g] = true; });
     } else {
       job.li.className = 'bad';
